@@ -358,3 +358,34 @@ test("collaboration APIs reject unauthenticated access and invalid decisions", a
 });
 
 test("creator dashboard summary is authenticated and reports real database counts",async()=>{const unauth=await fetch(`${baseUrl}/api/dashboard/summary`);assert.equal(unauth.status,401);const saved=await fetch(`${baseUrl}/api/creators/me`,{method:"PUT",headers:{Authorization:`Bearer ${accessToken}`,"Content-Type":"application/json"},body:JSON.stringify({displayName:"Dashboard Creator",bio:"A creator bio for dashboard tests",avatarUrl:"https://example.test/avatar.png"})});assert.equal(saved.status,200);const me=await fetch(`${baseUrl}/api/auth/me`,{headers:{Authorization:`Bearer ${accessToken}`}});const userId=(await me.json()).user.id;const post=db.prepare("INSERT INTO posts (user_id,title,content,status) VALUES (?,?,?,'published')").run(userId,"Dashboard test post","Test content");db.prepare("INSERT INTO comments (post_id,user_id,content) VALUES (?,?,?)").run(Number(post.lastInsertRowid),userId,"Test comment");const response=await fetch(`${baseUrl}/api/dashboard/summary`,{headers:{Authorization:`Bearer ${accessToken}`}});const body=await response.json();assert.equal(response.status,200);assert.equal(body.success,true);assert.equal(body.dashboard.isCreator,true);assert.equal(body.dashboard.profileCompletion,100);assert.equal(body.dashboard.publishedPosts,1);assert.equal(body.dashboard.commentsReceived,1);assert.equal(body.dashboard.followers,0);assert.equal(body.dashboard.collaborationRequests,0);assert.equal("email" in body.dashboard,false);assert.equal("password_hash" in body.dashboard,false)});
+
+
+test("Step 11 Discover feed and search are authenticated, paginated and exclude drafts", async () => {
+  const unauth = await fetch(`${baseUrl}/api/discover/feed`);
+  assert.equal(unauth.status, 401);
+  const user = db.prepare("SELECT id FROM users WHERE email = ?").get(testEmail);
+  const published = db.prepare("INSERT INTO posts (user_id,title,content,status) VALUES (?,?,?,'published')").run(user.id,"Discover searchable sunrise","A public creator post about photography.");
+  db.prepare("INSERT INTO posts (user_id,title,content,status) VALUES (?,?,?,'draft')").run(user.id,"Private draft searchable sunrise","This draft must never appear.");
+  const response = await fetch(`${baseUrl}/api/discover/feed?page=1&limit=1`, {headers:{Authorization:`Bearer ${accessToken}`}});
+  const body = await response.json();
+  assert.equal(response.status,200);assert.equal(body.success,true);assert.equal(body.posts.length,1);assert.ok(body.pagination.total>=1);
+  assert.equal(body.posts.some(post=>post.title.includes("Private draft")),false);
+  assert.equal("email" in body.posts[0],false);assert.equal("password_hash" in body.posts[0],false);
+  const search = await fetch(`${baseUrl}/api/discover/search?q=sunrise&type=posts`,{headers:{Authorization:`Bearer ${accessToken}`}});
+  const found = await search.json();assert.equal(search.status,200);
+  assert.ok(found.posts.some(post=>post.id===Number(published.lastInsertRowid)));
+  assert.equal(found.posts.some(post=>post.title.includes("Private draft")),false);assert.equal(found.creators.length,0);
+  const invalid=await fetch(`${baseUrl}/api/discover/feed?page=0&limit=1000`,{headers:{Authorization:`Bearer ${accessToken}`}});assert.equal(invalid.status,422);
+  const short=await fetch(`${baseUrl}/api/discover/search?q=x`,{headers:{Authorization:`Bearer ${accessToken}`}});assert.equal(short.status,422);
+});
+
+test("Step 11 creator search returns public profiles and treats SQL syntax as text", async () => {
+  const response=await fetch(`${baseUrl}/api/auth/register`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"Search Test Creator",email:`search-${crypto.randomUUID()}@example.test`,password:testPassword})});
+  const registered=await response.json();assert.equal(response.status,201);
+  const profile=await fetch(`${baseUrl}/api/creators/me`,{method:"PUT",headers:{Authorization:`Bearer ${registered.accessToken}`,"Content-Type":"application/json"},body:JSON.stringify({displayName:"Searchable Creator Studio",bio:"Travel and photography creator",avatarUrl:""})});
+  assert.equal(profile.status,200);
+  const search=await fetch(`${baseUrl}/api/discover/search?q=Searchable&type=creators`,{headers:{Authorization:`Bearer ${accessToken}`}});
+  const body=await search.json();assert.equal(search.status,200);assert.ok(body.creators.some(c=>c.displayName==="Searchable Creator Studio"));assert.equal(body.posts.length,0);assert.equal("email" in body.creators[0],false);
+  const injection=await fetch(`${baseUrl}/api/discover/search?q=${encodeURIComponent("' OR 1=1 --")}`,{headers:{Authorization:`Bearer ${accessToken}`}});
+  assert.equal(injection.status,200);assert.equal((await injection.json()).posts.length,0);
+});
