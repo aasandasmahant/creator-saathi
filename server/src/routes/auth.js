@@ -92,7 +92,8 @@ router.post("/register", async (req, res, next) => {
       expiresIn: TOKEN_TTL_SECONDS
     });
   } catch (error) {
-    if (String(error.code || "").startsWith("SQLITE_CONSTRAINT")) {
+    if (String(error.code || "").startsWith("SQLITE_CONSTRAINT") ||
+        /UNIQUE constraint failed: users\\.email/i.test(String(error.message || ""))) {
       return res.status(409).json({ success: false, message: "An account with this email already exists" });
     }
     return next(error);
