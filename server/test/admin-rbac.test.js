@@ -80,7 +80,7 @@ test("Owner Admin CLI bootstrap is guarded, one-time, and functional",()=>{
 });
 
 test("admin user directory supports safe filters and audit is owner-only",async()=>{
- const filtered=await call("/api/admin/users?q=user%40example.test&role=user&status=active",adminToken);
+ const filtered=await call("/api/admin/users?q=user%40example.test&role=admin&status=suspended",adminToken);
  assert.equal(filtered.status,200);
  const result=await filtered.json();
  assert.equal(result.pagination.total,1);
