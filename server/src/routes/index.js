@@ -6,11 +6,13 @@ const router = express.Router();
 const { db } = require('../config/database');
 const authRoutes = require('./auth');
 const adminRoutes = require('./admin');
+const collabRoutes = require('./collabs');
 
 router.use('/auth', authRoutes);
 router.use('/admin', adminRoutes);
+router.use('/', collabRoutes);
 
-const requiredTables = ["users","creator_profiles","posts","follows","comments","payments","referrals","admin_audit_logs"];
+const requiredTables = ["users","creator_profiles","posts","follows","comments","payments","referrals","admin_audit_logs","collaboration_requests"];
 
 function databaseStatus() {
   db.prepare('SELECT 1').get();

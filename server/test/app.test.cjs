@@ -58,7 +58,7 @@ test("GET /api/database/status reports every required application table", async 
   assert.equal(response.status, 200);
   assert.equal(body.success, true);
   assert.equal(body.database.status, "healthy");
-  assert.equal(body.database.requiredTablesCount, 8);
+  assert.equal(body.database.requiredTablesCount, 9);
   assert.deepEqual(body.database.missingTables, []);
 });
 
@@ -240,4 +240,119 @@ test("admin APIs enforce roles and never expose password hashes", async () => {
 test("admin APIs reject unauthenticated requests", async () => {
   const response = await fetch(`${baseUrl}/api/admin/users`);
   assert.equal(response.status, 401);
+});
+
+
+test("creator profiles, discovery and collaboration request lifecycle are authenticated", async () => {
+  async function registerCreator(label) {
+    const response = await fetch(`${baseUrl}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: label,
+        email: `${label.toLowerCase().replace(/[^a-z0-9]/g, "")}-${crypto.randomUUID()}@example.test`,
+        password: testPassword
+      })
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).accessToken;
+  }
+
+  const senderToken = await registerCreator("Collab Sender");
+  const receiverToken = await registerCreator("Collab Receiver");
+  const auth = token => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
+
+  const senderProfile = await fetch(`${baseUrl}/api/creators/me`, {
+    method: "PUT", headers: auth(senderToken),
+    body: JSON.stringify({ displayName: "Sender Studio", bio: "Video creator and editor", avatarUrl: "" })
+  });
+  assert.equal(senderProfile.status, 200);
+  assert.equal((await senderProfile.json()).profile.displayName, "Sender Studio");
+
+  const receiverProfile = await fetch(`${baseUrl}/api/creators/me`, {
+    method: "PUT", headers: auth(receiverToken),
+    body: JSON.stringify({ displayName: "Receiver Studio", bio: "Music and lifestyle creator", avatarUrl: "" })
+  });
+  assert.equal(receiverProfile.status, 200);
+  const receiverUser = db.prepare("SELECT id FROM users WHERE role = 'creator' AND email LIKE '%@example.test' ORDER BY id DESC LIMIT 1").get();
+
+  const discovery = await fetch(`${baseUrl}/api/creators?q=Receiver&limit=10`, {
+    headers: { Authorization: `Bearer ${senderToken}` }
+  });
+  const discoveryBody = await discovery.json();
+  assert.equal(discovery.status, 200);
+  assert.ok(discoveryBody.creators.some(creator => creator.displayName === "Receiver Studio"));
+  assert.equal("email" in discoveryBody.creators[0], false);
+
+  const noProfileRequest = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(accessToken),
+    body: JSON.stringify({ receiverId: Number(receiverUser.id), message: "Would you like to collaborate?" })
+  });
+  assert.equal(noProfileRequest.status, 403);
+
+  const receiverId = discoveryBody.creators.find(creator => creator.displayName === "Receiver Studio").userId;
+  const sent = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(senderToken),
+    body: JSON.stringify({ receiverId, message: "Would you like to collaborate on a creator project?" })
+  });
+  const sentBody = await sent.json();
+  assert.equal(sent.status, 201);
+  assert.equal(sentBody.request.status, "pending");
+
+  const duplicate = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(senderToken),
+    body: JSON.stringify({ receiverId, message: "A second pending collaboration request." })
+  });
+  assert.equal(duplicate.status, 409);
+
+  const inbox = await fetch(`${baseUrl}/api/collabs/requests?box=inbox&status=pending`, {
+    headers: { Authorization: `Bearer ${receiverToken}` }
+  });
+  const inboxBody = await inbox.json();
+  assert.equal(inbox.status, 200);
+  assert.ok(inboxBody.requests.some(request => request.id === sentBody.request.id));
+
+  const accepted = await fetch(`${baseUrl}/api/collabs/requests/${sentBody.request.id}/respond`, {
+    method: "PATCH", headers: auth(receiverToken),
+    body: JSON.stringify({ decision: "accepted", responseMessage: "Let's plan it." })
+  });
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).request.status, "accepted");
+
+  const cannotCancelAccepted = await fetch(`${baseUrl}/api/collabs/requests/${sentBody.request.id}/cancel`, {
+    method: "PATCH", headers: auth(senderToken)
+  });
+  assert.equal(cannotCancelAccepted.status, 404);
+
+  const senderMe = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${senderToken}` }
+  });
+  const senderId = (await senderMe.json()).user.id;
+  const selfRequest = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(senderToken),
+    body: JSON.stringify({ receiverId: senderId, message: "Trying to send a request to myself." })
+  });
+  assert.equal(selfRequest.status, 422);
+
+  const secondRequest = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(senderToken),
+    body: JSON.stringify({ receiverId, message: "A second collaboration idea for a future project." })
+  });
+  assert.equal(secondRequest.status, 201);
+  const cancelled = await fetch(`${baseUrl}/api/collabs/requests/${(await secondRequest.json()).request.id}/cancel`, {
+    method: "PATCH", headers: auth(senderToken)
+  });
+  assert.equal(cancelled.status, 200);
+});
+
+test("collaboration APIs reject unauthenticated access and invalid decisions", async () => {
+  const discovery = await fetch(`${baseUrl}/api/creators`);
+  assert.equal(discovery.status, 401);
+
+  const response = await fetch(`${baseUrl}/api/collabs/requests/not-an-id/respond`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ decision: "approved" })
+  });
+  assert.equal(response.status, 422);
 });

@@ -20,6 +20,13 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA busy_timeout = 5000');
 db.exec(fs.readFileSync(schemaPath, 'utf8'));
 
+// Backward-compatible migration for databases created before creator profile updates.
+const creatorProfileColumns = db.prepare('PRAGMA table_info(creator_profiles)').all();
+if (!creatorProfileColumns.some(column => column.name === 'updated_at')) {
+  db.exec('ALTER TABLE creator_profiles ADD COLUMN updated_at TEXT');
+  db.exec('UPDATE creator_profiles SET updated_at = created_at WHERE updated_at IS NULL');
+}
+
 module.exports = {
   db,
   dbPath,
