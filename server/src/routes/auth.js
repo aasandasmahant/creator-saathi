@@ -75,6 +75,11 @@ router.post("/register", async (req, res, next) => {
       return res.status(422).json({ success: false, message: "Password must be 12 to 128 characters" });
     }
 
+    const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
+    if (existing) {
+      return res.status(409).json({ success: false, message: "An account with this email already exists" });
+    }
+
     const passwordHash = await hashPassword(password);
     const result = db.prepare(
       "INSERT INTO users (name, email, password_hash, role, status) VALUES (?, ?, ?, 'user', 'active')"
@@ -93,7 +98,7 @@ router.post("/register", async (req, res, next) => {
     });
   } catch (error) {
     if (String(error.code || "").startsWith("SQLITE_CONSTRAINT") ||
-        /UNIQUE constraint failed: users\\.email/i.test(String(error.message || ""))) {
+        String(error.message || "").includes("UNIQUE constraint failed: users.email")) {
       return res.status(409).json({ success: false, message: "An account with this email already exists" });
     }
     return next(error);
