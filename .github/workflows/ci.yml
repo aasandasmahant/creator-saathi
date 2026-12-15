@@ -33,5 +33,8 @@ jobs:
       - name: Build frontend
         run: pnpm --filter creator-saathi-client build
 
+      - name: Build admin panel
+        run: pnpm --filter creator-saathi-admin build
+
       - name: Test backend
         run: pnpm --filter creator-saathi-server test

@@ -22,8 +22,8 @@ const navigation = [
 function App() {
   const [active, setActive] = useState('Dashboard');
   const [session, setSession] = useState(null);
-  if (!session) return <AuthScreen onAuthenticated={(user, token) => setSession({ user, token })} />;
   const [menuOpen, setMenuOpen] = useState(false);
+  if (!session) return <AuthScreen onAuthenticated={(user, token) => setSession({ user, token })} />;
 
   const changePage = (page) => {
     setActive(page);
