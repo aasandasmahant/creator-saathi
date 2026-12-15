@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import AuthScreen from './AuthScreen.jsx';
+import CollabWorkspace from './CollabWorkspace.jsx';
 import {
   Home, Compass, PlusSquare, MessageCircle, Bell,
   User, Settings, Briefcase, Users, Search,
@@ -15,7 +16,7 @@ const navigation = [
   ['Notifications', Bell],
   ['My Profile', User],
   ['Brand Deals', Briefcase],
-  ['Creator Community', Users],
+  ['Collab-Match', Users],
   ['Settings', Settings]
 ];
 
@@ -83,14 +84,14 @@ function App() {
       );
     }
 
-    const descriptions = {
+    if (active === 'Collab-Match') return <CollabWorkspace token={session.token} user={session.user} />;\n\n    const descriptions = {
       'Discover': 'Explore creators, opportunities and trending content.',
       'Create': 'Start creating and managing your content.',
       'Messages': 'Your creator conversations will appear here.',
       'Notifications': 'Updates and important creator alerts.',
       'My Profile': 'Manage your creator identity and profile information.',
       'Brand Deals': 'Discover brand collaborations and sponsorship opportunities.',
-      'Creator Community': 'Connect and collaborate with other creators.',
+      'Collab-Match': 'Find creators and manage collaboration requests.',
       'Settings': 'Manage your account and application preferences.'
     };
 
