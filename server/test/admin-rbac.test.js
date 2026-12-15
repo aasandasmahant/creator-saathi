@@ -78,3 +78,16 @@ test("Owner Admin CLI bootstrap is guarded, one-time, and functional",()=>{
  const second=spawnSync(process.execPath,[script,...args],{cwd:process.cwd(),encoding:"utf8",env:{...process.env,DB_PATH:cliDb,OWNER_ADMIN_BOOTSTRAP_ENABLED:"true"}});
  assert.equal(second.status,1); assert.match(second.stderr,/already exists/);
 });
+
+test("admin user directory supports safe filters and audit is owner-only",async()=>{
+ const filtered=await call("/api/admin/users?q=user%40example.test&role=user&status=active",adminToken);
+ assert.equal(filtered.status,200);
+ const result=await filtered.json();
+ assert.equal(result.pagination.total,1);
+ assert.equal(result.users[0].email,"user@example.test");
+ assert.equal((await call("/api/admin/users?role=superuser",adminToken)).status,422);
+ assert.equal((await call("/api/admin/audit",adminToken)).status,403);
+ const audit=await call("/api/admin/audit",ownerToken);
+ assert.equal(audit.status,200);
+ assert.ok((await audit.json()).logs.length>=1);
+});
