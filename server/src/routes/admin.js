@@ -27,7 +27,7 @@ router.get("/users", ...adminOnly, (req, res, next) => {
   try {
     const rawPage = req.query.page === undefined ? "1" : String(req.query.page);
     const rawLimit = req.query.limit === undefined ? "20" : String(req.query.limit);
-    if (!/^\\d+$/.test(rawPage) || !/^\\d+$/.test(rawLimit)) {
+    if (!/^[0-9]+$/.test(rawPage) || !/^[0-9]+$/.test(rawLimit)) {
       return res.status(422).json({ success: false, message: "Page and limit must be positive integers" });
     }
 
