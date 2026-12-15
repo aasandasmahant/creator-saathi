@@ -270,3 +270,60 @@ p { color: #9caac0; line-height: 1.6; }
   border: 0;
   text-decoration: underline;
 }
+
+
+/* Step 9 — Collab-Match */
+.collab-workspace { min-height: 420px; }
+.collab-heading, .collab-section-head { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.collab-heading h1 { margin-bottom:4px; }
+.collab-refresh { margin:0; }
+.collab-profile { display:grid; gap:14px; margin:24px 0 30px; padding:20px; border:1px solid #34425b; border-radius:12px; background:#101a2d; }
+.collab-profile h2, .collab-section-head h2 { margin:0 0 4px; font-size:18px; }
+.collab-profile p, .collab-section-head p { margin:4px 0 0; font-size:13px; }
+.collab-profile label { display:grid; gap:7px; color:#dbeafe; font-size:13px; font-weight:600; }
+.collab-profile input, .collab-profile textarea, .collab-search input, .collab-modal textarea {
+  width:100%; padding:12px; border:1px solid #40506d; border-radius:8px;
+  color:#f8fafc; background:#0b1020; font:inherit; resize:vertical;
+}
+.collab-profile button { justify-self:start; }
+.collab-section-head { margin:24px 0 14px; }
+.collab-search { display:flex; gap:10px; max-width:680px; margin-bottom:18px; }
+.collab-search input { flex:1; min-width:0; }
+.creator-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+.creator-card { display:flex; flex-direction:column; align-items:flex-start; gap:9px; min-width:0; padding:16px; border:1px solid #34425b; border-radius:12px; background:#101a2d; }
+.creator-card img, .creator-avatar { width:54px; height:54px; border-radius:50%; object-fit:cover; }
+.creator-avatar { display:grid; place-items:center; background:#29264c; color:#c4b5fd; font-size:22px; font-weight:700; }
+.creator-card h3 { margin:2px 0; font-size:16px; }
+.creator-card p { margin:0; font-size:13px; overflow-wrap:anywhere; }
+.creator-card small, .request-card small { color:#9caac0; font-size:11px; }
+.creator-card .primary { margin-top:auto; padding:9px 12px; font-size:12px; }
+.collab-tabs { display:flex; gap:8px; margin:12px 0; border-bottom:1px solid #34425b; }
+.collab-tabs button { padding:10px 16px; border:0; border-bottom:2px solid transparent; color:#9caac0; background:transparent; }
+.collab-tabs button.active { color:#c4b5fd; border-bottom-color:#a78bfa; }
+.request-list { display:grid; gap:10px; }
+.request-card { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:15px; border:1px solid #34425b; border-radius:10px; background:#101a2d; }
+.request-card p { margin:7px 0; font-size:13px; overflow-wrap:anywhere; }
+.request-status { display:inline-block; margin-left:10px; padding:3px 8px; border-radius:20px; background:#25324b; color:#dbeafe; font-size:11px; text-transform:capitalize; }
+.request-status.accepted { background:#123b31; color:#86efac; }
+.request-status.rejected, .request-status.cancelled { background:#451a24; color:#fecaca; }
+.request-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.request-actions button { padding:9px 12px; font-size:12px; }
+.collab-notice, .collab-error { margin:12px 0; padding:11px 13px; border-radius:8px; font-size:13px; }
+.collab-notice { color:#bbf7d0; background:#123b31; border:1px solid #166534; }
+.collab-error { color:#fecaca; background:#451a24; border:1px solid #7f1d1d; }
+.collab-modal-backdrop { position:fixed; inset:0; z-index:60; display:grid; place-items:center; padding:18px; background:rgba(0,0,0,.72); }
+.collab-modal { width:100%; max-width:480px; padding:22px; border:1px solid #40506d; border-radius:14px; background:#131e33; box-shadow:0 20px 60px rgba(0,0,0,.4); }
+.collab-modal h2 { margin-top:0; }
+.collab-modal textarea { margin:10px 0 16px; }
+.collab-modal .request-actions { justify-content:flex-end; }
+button:disabled { opacity:.55; cursor:not-allowed; }
+@media (max-width:900px) { .creator-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:600px) {
+ .collab-heading, .collab-section-head { align-items:flex-start; }
+ .collab-heading { flex-direction:column; }
+ .collab-profile { padding:14px; }
+ .creator-grid { grid-template-columns:1fr; }
+ .collab-search { flex-direction:column; }
+ .request-card { align-items:flex-start; flex-direction:column; }
+ .request-actions { width:100%; }
+}
