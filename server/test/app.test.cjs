@@ -3,8 +3,18 @@
 const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+// Give this test file its own disposable database; never touch a developer's DB.
+const testDbDir = fs.mkdtempSync(path.join(os.tmpdir(), "creator-saathi-db-test-"));
+process.env.DB_PATH = path.join(testDbDir, "creator-saathi-test.sqlite");
+process.env.NODE_ENV = "test";
+process.env.JWT_SECRET ||= crypto.randomBytes(48).toString("hex");
+
 const app = require("../src/app");
-const { db } = require("../src/config/database");
+const { db, close } = require("../src/config/database");
 
 let server;
 let baseUrl;
@@ -25,6 +35,8 @@ after(async () => {
       server.close((error) => error ? reject(error) : resolve());
     });
   }
+  close();
+  fs.rmSync(testDbDir, { recursive: true, force: true });
 });
 
 test("GET /api/health reports application and database status", async () => {
@@ -37,6 +49,40 @@ test("GET /api/health reports application and database status", async () => {
   assert.equal(body.database.connected, true);
   assert.equal(body.database.integrity, "ok");
   assert.deepEqual(body.database.missingTables, []);
+});
+
+test("GET /api/database/status reports every required application table", async () => {
+  const response = await fetch(`${baseUrl}/api/database/status`);
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.success, true);
+  assert.equal(body.database.status, "healthy");
+  assert.equal(body.database.requiredTablesCount, 8);
+  assert.deepEqual(body.database.missingTables, []);
+});
+
+test("SQLite enforces foreign keys and cascades creator profile deletion", () => {
+  assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  const email = `cascade-${crypto.randomUUID()}@example.test`;
+  const inserted = db.prepare(
+    "INSERT INTO users (name,email,password_hash) VALUES (?,?,?)"
+  ).run("Cascade Test", email, "test-only-hash");
+  const userId = Number(inserted.lastInsertRowid);
+
+  db.prepare(
+    "INSERT INTO creator_profiles (user_id,display_name) VALUES (?,?)"
+  ).run(userId, "Cascade Creator");
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM creator_profiles WHERE user_id=?").get(userId).count,
+    1
+  );
+
+  db.prepare("DELETE FROM users WHERE id=?").run(userId);
+  assert.equal(
+    db.prepare("SELECT COUNT(*) AS count FROM creator_profiles WHERE user_id=?").get(userId).count,
+    0
+  );
 });
 
 test("unknown API routes return a consistent 404 response", async () => {
@@ -156,7 +202,6 @@ test("registration enforces a minimum password length", async () => {
   });
   assert.equal(response.status, 422);
 });
-
 
 test("admin APIs enforce roles and never expose password hashes", async () => {
   const forbidden = await fetch(`${baseUrl}/api/admin/overview`, {
