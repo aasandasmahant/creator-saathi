@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
 const crypto = require("node:crypto");
 const app = require("../src/app");
+const { db } = require("../src/config/database");
 
 let server;
 let baseUrl;
@@ -154,4 +155,44 @@ test("registration enforces a minimum password length", async () => {
     body: JSON.stringify({ name: "Weak User", email: `weak-${crypto.randomUUID()}@example.test`, password: "short" })
   });
   assert.equal(response.status, 422);
+});
+
+
+test("admin APIs enforce roles and never expose password hashes", async () => {
+  const forbidden = await fetch(`${baseUrl}/api/admin/overview`, {
+    headers: { Authorization: `Bearer ${accessToken}` }
+  });
+  assert.equal(forbidden.status, 403);
+
+  db.prepare("UPDATE users SET role = 'owner_admin' WHERE email = ?").run(testEmail);
+  try {
+    const overview = await fetch(`${baseUrl}/api/admin/overview`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    const overviewBody = await overview.json();
+    assert.equal(overview.status, 200);
+    assert.equal(overviewBody.success, true);
+    assert.equal(typeof overviewBody.overview.users, "number");
+
+    const users = await fetch(`${baseUrl}/api/admin/users?page=1&limit=10`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    const usersBody = await users.json();
+    assert.equal(users.status, 200);
+    assert.equal(usersBody.success, true);
+    assert.ok(usersBody.users.some((user) => user.email === testEmail));
+    assert.equal(usersBody.users.some((user) => "password_hash" in user), false);
+
+    const invalid = await fetch(`${baseUrl}/api/admin/users?page=0&limit=1000`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    assert.equal(invalid.status, 422);
+  } finally {
+    db.prepare("UPDATE users SET role = 'user' WHERE email = ?").run(testEmail);
+  }
+});
+
+test("admin APIs reject unauthenticated requests", async () => {
+  const response = await fetch(`${baseUrl}/api/admin/users`);
+  assert.equal(response.status, 401);
 });
