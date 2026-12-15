@@ -324,11 +324,25 @@ test("creator profiles, discovery and collaboration request lifecycle are authen
   });
   assert.equal(cannotCancelAccepted.status, 404);
 
+  const senderMe = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${senderToken}` }
+  });
+  const senderId = (await senderMe.json()).user.id;
   const selfRequest = await fetch(`${baseUrl}/api/collabs/requests`, {
     method: "POST", headers: auth(senderToken),
-    body: JSON.stringify({ receiverId, message: "Trying to send a duplicate self request." })
+    body: JSON.stringify({ receiverId: senderId, message: "Trying to send a request to myself." })
   });
-  assert.equal(selfRequest.status, 409);
+  assert.equal(selfRequest.status, 422);
+
+  const secondRequest = await fetch(`${baseUrl}/api/collabs/requests`, {
+    method: "POST", headers: auth(senderToken),
+    body: JSON.stringify({ receiverId, message: "A second collaboration idea for a future project." })
+  });
+  assert.equal(secondRequest.status, 201);
+  const cancelled = await fetch(`${baseUrl}/api/collabs/requests/${(await secondRequest.json()).request.id}/cancel`, {
+    method: "PATCH", headers: auth(senderToken)
+  });
+  assert.equal(cancelled.status, 200);
 });
 
 test("collaboration APIs reject unauthenticated access and invalid decisions", async () => {
