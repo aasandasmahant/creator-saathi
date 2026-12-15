@@ -4,6 +4,9 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../config/database');
+const authRoutes = require('./auth');
+
+router.use('/auth', authRoutes);
 
 const requiredTables = ["users","creator_profiles","posts","follows","comments","payments","referrals","admin_audit_logs"];
 
