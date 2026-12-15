@@ -10,18 +10,18 @@ if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || process.argv[3] !== "
 }
 const {db,close}=require("../src/config/database");
 try {
-  if (db.prepare("SELECT id FROM users WHERE role='owner_admin' LIMIT 1").get())
-    throw new Error("An Owner Admin already exists; bootstrap is locked.");
-  const user=db.prepare("SELECT id,email,status FROM users WHERE email=?").get(email);
-  if (!user) throw new Error("Register the target account before bootstrap.");
-  if (user.status!=="active") throw new Error("Target account must be active.");
   db.exec("BEGIN IMMEDIATE");
   try {
+    if (db.prepare("SELECT id FROM users WHERE role='owner_admin' LIMIT 1").get())
+      throw new Error("An Owner Admin already exists; bootstrap is locked.");
+    const user=db.prepare("SELECT id,email,status FROM users WHERE email=?").get(email);
+    if (!user) throw new Error("Register the target account before bootstrap.");
+    if (user.status!=="active") throw new Error("Target account must be active.");
     db.prepare("UPDATE users SET role='owner_admin',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(user.id);
     db.prepare("INSERT INTO admin_audit_logs (admin_user_id,action,details) VALUES (?,?,?)")
       .run(user.id,"owner_admin.bootstrap",JSON.stringify({email:user.email}));
     db.exec("COMMIT");
+    console.log("SUCCESS: Owner Admin configured for "+user.email);
   } catch(e) { db.exec("ROLLBACK"); throw e; }
-  console.log("SUCCESS: Owner Admin configured for "+user.email);
 } catch(e) { console.error("FAILED: "+e.message); process.exitCode=1; }
 finally { close(); }
