@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "admin:bootstrap-owner": "node scripts/bootstrap-owner-admin.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
