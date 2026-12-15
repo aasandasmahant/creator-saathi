@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import AuthScreen from './AuthScreen.jsx';
 import {
   Home, Compass, PlusSquare, MessageCircle, Bell,
   User, Settings, Briefcase, Users, Search,
@@ -20,6 +21,8 @@ const navigation = [
 
 function App() {
   const [active, setActive] = useState('Dashboard');
+  const [session, setSession] = useState(null);
+  if (!session) return <AuthScreen onAuthenticated={(user, token) => setSession({ user, token })} />;
   const [menuOpen, setMenuOpen] = useState(false);
 
   const changePage = (page) => {
@@ -41,7 +44,7 @@ function App() {
           <div className="welcome">
             <div>
               <span className="eyebrow">CREATOR WORKSPACE</span>
-              <h1>Welcome back, Creator!</h1>
+              <h1>Welcome back, {session.user.name}!</h1>
               <p>Manage your creator journey from one place.</p>
             </div>
             <button className="primary" onClick={() => changePage('Create')}>
