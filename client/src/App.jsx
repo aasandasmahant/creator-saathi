@@ -84,7 +84,9 @@ function App() {
       );
     }
 
-    if (active === 'Collab-Match') return <CollabWorkspace token={session.token} user={session.user} />;\n\n    const descriptions = {
+    if (active === 'Collab-Match') return <CollabWorkspace token={session.token} user={session.user} />;
+
+    const descriptions = {
       'Discover': 'Explore creators, opportunities and trending content.',
       'Create': 'Start creating and managing your content.',
       'Messages': 'Your creator conversations will appear here.',
