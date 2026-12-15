@@ -1,0 +1,6 @@
+packages:
+  - client
+  - server
+  - admin
+allowBuilds:
+  esbuild: set this to true or false

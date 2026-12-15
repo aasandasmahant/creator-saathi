@@ -1,0 +1,13 @@
+{
+  "name": "creator-saathi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Creator Saathi - Creator Support Platform",
+  "author": "Aasan Das Mahant",
+  "license": "MIT",
+  "workspaces": [
+    "client",
+    "server",
+    "admin"
+  ]
+}
