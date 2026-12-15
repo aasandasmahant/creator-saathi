@@ -8,9 +8,7 @@ function notFound(req, res) {
 }
 
 function errorHandler(err, req, res, next) {
-  if (res.headersSent) {
-    return next(err);
-  }
+  if (res.headersSent) return next(err);
 
   const knownStatus = Number.isInteger(err.status) && err.status >= 400 && err.status < 600
     ? err.status
@@ -21,16 +19,23 @@ function errorHandler(err, req, res, next) {
   }
 
   let message = "Internal server error";
-  if (knownStatus === 400) message = "Invalid request body";
-  if (knownStatus === 413) message = "Request body is too large";
-  if (knownStatus === 415) message = "Unsupported media type";
-  if (knownStatus === 401) message = "Authentication required";
-  if (knownStatus === 403) message = "Access forbidden";
-  if (knownStatus === 404) message = "Resource not found";
-  if (knownStatus === 409) message = "Request conflicts with existing data";
-  if (knownStatus === 422) message = "Request validation failed";
-
-  if (process.env.NODE_ENV !== "production" && knownStatus < 500 && err.message) {
+  if (err.type === "entity.parse.failed" || knownStatus === 400) {
+    message = "Invalid request body";
+  } else if (err.type === "entity.too.large" || knownStatus === 413) {
+    message = "Request body is too large";
+  } else if (knownStatus === 415) {
+    message = "Unsupported media type";
+  } else if (knownStatus === 401) {
+    message = "Authentication required";
+  } else if (knownStatus === 403) {
+    message = "Access forbidden";
+  } else if (knownStatus === 404) {
+    message = "Resource not found";
+  } else if (knownStatus === 409) {
+    message = "Request conflicts with existing data";
+  } else if (knownStatus === 422) {
+    message = "Request validation failed";
+  } else if (process.env.NODE_ENV !== "production" && knownStatus < 500 && err.message) {
     message = err.message;
   }
 
