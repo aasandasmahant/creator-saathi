@@ -30,7 +30,7 @@ router.get("/creators", requireAuth, (req, res, next) => {
     const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, Number.parseInt(req.query.limit, 10) || 12));
     const offset = (page - 1) * limit;
     const term = `%${search.replace(/[%_]/g, "")}%`;
-    const where = search ? "WHERE (cp.display_name LIKE ? ESCAPE '\\\\' OR cp.bio LIKE ? ESCAPE '\\\\')" : "";
+    const where = search ? "WHERE (cp.display_name LIKE ? OR cp.bio LIKE ?)" : "";
     const params = search ? [term, term] : [];
     const total = db.prepare(
       `SELECT COUNT(*) AS total FROM creator_profiles cp ${where}`
@@ -43,7 +43,7 @@ router.get("/creators", requireAuth, (req, res, next) => {
                  WHERE cr.receiver_id = cp.user_id AND cr.status = 'accepted') AS collaborationsCount
        FROM creator_profiles cp
        JOIN users u ON u.id = cp.user_id
-       WHERE u.status = 'active' ${search ? "AND (cp.display_name LIKE ? ESCAPE '\\\\' OR cp.bio LIKE ? ESCAPE '\\\\')" : ""}
+       WHERE u.status = 'active' ${search ? "AND (cp.display_name LIKE ? OR cp.bio LIKE ?)" : ""}
        ORDER BY followersCount DESC, cp.display_name COLLATE NOCASE ASC
        LIMIT ? OFFSET ?`
     ).all(...(search ? [term, term, limit, offset] : [limit, offset]));
