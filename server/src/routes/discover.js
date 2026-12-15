@@ -5,7 +5,7 @@ const {requireAuth}=require("../middleware/auth");
 const router=express.Router();
 const MAX_PAGE_SIZE=24;
 const MAX_PAGE=10000;
-function pagination(query){const page=Number.parseInt(query.page,10)||1;const limit=Number.parseInt(query.limit,10)||12;if(!Number.isSafeInteger(page)||page<1||page>MAX_PAGE||!Number.isSafeInteger(limit)||limit<1||limit>MAX_PAGE_SIZE)return null;return{page,limit,offset:(page-1)*limit};}
+function pagination(query){const page=query.page===undefined?1:Number(query.page);const limit=query.limit===undefined?12:Number(query.limit);if(!Number.isSafeInteger(page)||page<1||page>MAX_PAGE||!Number.isSafeInteger(limit)||limit<1||limit>MAX_PAGE_SIZE)return null;return{page,limit,offset:(page-1)*limit};}
 function searchTerm(value){return typeof value==="string"?value.trim().slice(0,80):"";}
 function likePattern(value){return "%"+value.replace(/[\\%_]/g,"\\$&")+"%";}
 function publishedPosts(where,params,page){const total=db.prepare(`SELECT COUNT(*) AS total FROM posts p JOIN users u ON u.id=p.user_id LEFT JOIN creator_profiles cp ON cp.user_id=p.user_id WHERE p.status='published' AND u.status='active' ${where}`).get(...params).total;const posts=db.prepare(`SELECT p.id,p.title,p.content,p.created_at AS createdAt,p.updated_at AS updatedAt,p.user_id AS creatorId,COALESCE(cp.display_name,u.name) AS creatorName,cp.avatar_url AS creatorAvatar FROM posts p JOIN users u ON u.id=p.user_id LEFT JOIN creator_profiles cp ON cp.user_id=p.user_id WHERE p.status='published' AND u.status='active' ${where} ORDER BY p.created_at DESC,p.id DESC LIMIT ? OFFSET ?`).all(...params,page.limit,page.offset);return{posts,pagination:{page:page.page,limit:page.limit,total,pages:Math.ceil(total/page.limit)}};}
