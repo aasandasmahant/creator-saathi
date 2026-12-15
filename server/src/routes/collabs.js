@@ -19,7 +19,7 @@ function validHttpUrl(value) {
 
 function creatorProfile(userId) {
   return db.prepare(
-    "SELECT user_id, display_name, bio, avatar_url, created_at, updated_at FROM creator_profiles WHERE user_id = ?"
+    "SELECT user_id AS userId, display_name AS displayName, bio, avatar_url AS avatarUrl, created_at AS createdAt, updated_at AS updatedAt FROM creator_profiles WHERE user_id = ?"
   ).get(userId) || null;
 }
 
