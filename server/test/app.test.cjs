@@ -14,6 +14,7 @@ process.env.NODE_ENV = "test";
 process.env.JWT_SECRET ||= crypto.randomBytes(48).toString("hex");
 
 const app = require("../src/app");
+const { createRateLimiter } = require("../src/middleware/rateLimit");
 const { db, close } = require("../src/config/database");
 
 let server;
@@ -594,4 +595,28 @@ test("Step 15 security: private applicant contact data is never disclosed and ca
   assert.equal((await outsiderInbox.json()).applications.length,0);
   const unauthenticated=await fetch(`${baseUrl}/api/brands/campaigns`);
   assert.equal(unauthenticated.status,401);
+});
+
+
+test("authentication rate limiter blocks requests beyond the configured threshold", () => {
+  const limiter = createRateLimiter({ scope: "ci-rate-limit", limit: 2, windowSeconds: 60 });
+  const req = { socket: { remoteAddress: "127.0.0.77" } };
+  let passed = 0;
+  let status = 200;
+  let payload;
+  let retryAfter;
+  const res = {
+    set(name, value) { if (name === "Retry-After") retryAfter = value; return this; },
+    status(value) { status = value; return this; },
+    json(value) { payload = value; return this; }
+  };
+  limiter(req, res, () => { passed += 1; });
+  limiter(req, res, () => { passed += 1; });
+  limiter(req, res, () => { passed += 1; });
+  assert.equal(passed, 2);
+  assert.equal(status, 429);
+  assert.equal(payload.success, false);
+  assert.equal(Number(retryAfter) > 0, true);
+  const key = "ci-rate-limit:" + crypto.createHash("sha256").update("127.0.0.77").digest("hex");
+  db.prepare("DELETE FROM auth_rate_limits WHERE bucket_key=?").run(key);
 });

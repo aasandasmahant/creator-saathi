@@ -59,3 +59,11 @@ module.exports = {
     db.close();
   }
 };
+
+// Step 3: persistent authentication rate-limit buckets survive server restarts.
+db.exec(`CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  hit_count INTEGER NOT NULL CHECK(hit_count > 0),
+  reset_at INTEGER NOT NULL
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_reset ON auth_rate_limits(reset_at)');
