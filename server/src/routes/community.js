@@ -279,10 +279,11 @@ router.post("/brands/campaigns/:id/applications",(req,res,next)=>{try{
  const campaign=db.prepare("SELECT id,brand_user_id FROM brand_campaigns WHERE id=? AND status='open'").get(id);
  if(!campaign)return res.status(404).json({success:false,message:"Open campaign not found"});
  if(campaign.brand_user_id===req.user.id)return res.status(403).json({success:false,message:"You cannot apply to your own campaign"});
- const r=db.prepare("INSERT INTO brand_applications(campaign_id,creator_id,proposal) VALUES(?,?,?)").run(id,req.user.id,proposal);
+ const r=db.prepare("INSERT OR IGNORE INTO brand_applications(campaign_id,creator_id,proposal) VALUES(?,?,?)").run(id,req.user.id,proposal);
+ if(!r.changes)return res.status(409).json({success:false,message:"You have already applied"});
  notify(campaign.brand_user_id,req.user.id,"brand_application","campaign",id,"A creator applied to your brand campaign.");
  res.status(201).json({success:true,applicationId:Number(r.lastInsertRowid),status:"pending"});
-}catch(e){if(String(e.code||"").startsWith("SQLITE_CONSTRAINT"))return res.status(409).json({success:false,message:"You have already applied"});next(e);}});
+}catch(e){next(e);}});
 router.get("/brands/applications",(req,res,next)=>{try{
  const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});
  const status=typeof req.query.status==="string"?req.query.status:"";
