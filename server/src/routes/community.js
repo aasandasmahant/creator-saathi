@@ -5,11 +5,17 @@ const { requireAuth, requireRole } = require("../middleware/auth");
 const router = express.Router();
 router.use(["/community","/messages","/notifications","/brands","/creator","/admin/finance","/admin/chat"],requireAuth);
 const pageArgs = q => { const page=Number(q.page||1), limit=Number(q.limit||20); return Number.isSafeInteger(page)&&page>0&&page<=10000&&Number.isSafeInteger(limit)&&limit>0&&limit<=50?{page,limit,offset:(page-1)*limit}:null; };
-const notify = (userId, actorId, type, entityType, entityId, message) => db.prepare("INSERT INTO notifications(user_id,actor_id,type,entity_type,entity_id,message) VALUES(?,?,?,?,?,?)").run(userId,actorId,type,entityType,entityId,message);
+const notificationCategories = ["follow","comment","message","brand_application","system"];
+const notify = (userId, actorId, type, entityType, entityId, message) => {
+ const category=notificationCategories.includes(type)?type:"system";
+ const preference=db.prepare("SELECT in_app_enabled FROM notification_preferences WHERE user_id=? AND category=?").get(userId,category);
+ if(preference&&preference.in_app_enabled===0)return {changes:0};
+ return db.prepare("INSERT INTO notifications(user_id,actor_id,type,entity_type,entity_id,message) VALUES(?,?,?,?,?,?)").run(userId,actorId,type,entityType,entityId,message);
+};
 const isMember = (conversationId,userId) => !!db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?").get(conversationId,userId);
 
 // STEP 12 — Follow graph and published-post comments.
-router.post("/community/follow/:userId",(req,res,next)=>{try{const target=Number(req.params.userId);if(!Number.isSafeInteger(target)||target<1||target===req.user.id)return res.status(422).json({success:false,message:"Invalid creator"});const exists=db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(target);if(!exists)return res.status(404).json({success:false,message:"Account not found"});db.prepare("INSERT OR IGNORE INTO follows(follower_id,following_id) VALUES(?,?)").run(req.user.id,target);notify(target,req.user.id,"follow","user",req.user.id,"Someone followed you.");return res.status(201).json({success:true,following:true});}catch(e){next(e);}});
+router.post("/community/follow/:userId",(req,res,next)=>{try{const target=Number(req.params.userId);if(!Number.isSafeInteger(target)||target<1||target===req.user.id)return res.status(422).json({success:false,message:"Invalid creator"});const exists=db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(target);if(!exists)return res.status(404).json({success:false,message:"Account not found"});const followed=db.prepare("INSERT OR IGNORE INTO follows(follower_id,following_id) VALUES(?,?)").run(req.user.id,target);if(followed.changes)notify(target,req.user.id,"follow","user",req.user.id,"Someone followed you.");return res.status(201).json({success:true,following:true,created:Boolean(followed.changes)});}catch(e){next(e);}});
 router.delete("/community/follow/:userId",(req,res,next)=>{try{const target=Number(req.params.userId);db.prepare("DELETE FROM follows WHERE follower_id=? AND following_id=?").run(req.user.id,target);res.json({success:true,following:false});}catch(e){next(e);}});
 router.get("/community/follow/:userId",(req,res,next)=>{try{const target=Number(req.params.userId);const row=db.prepare("SELECT EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND following_id=?) AS following,(SELECT COUNT(*) FROM follows WHERE following_id=?) AS followers,(SELECT COUNT(*) FROM follows WHERE follower_id=?) AS followingCount").get(req.user.id,target,target,target);res.json({success:true,...row});}catch(e){next(e);}});
 router.post("/community/posts/:postId/comments",(req,res,next)=>{try{const postId=Number(req.params.postId),body=typeof req.body?.content==="string"?req.body.content.trim():"";if(!Number.isSafeInteger(postId)||postId<1||body.length<1||body.length>2000)return res.status(422).json({success:false,message:"Comment must be 1–2000 characters"});const post=db.prepare("SELECT user_id FROM posts WHERE id=? AND status='published'").get(postId);if(!post)return res.status(404).json({success:false,message:"Published post not found"});const r=db.prepare("INSERT INTO comments(post_id,user_id,content) VALUES(?,?,?)").run(postId,req.user.id,body);if(post.user_id!==req.user.id)notify(post.user_id,req.user.id,"comment","post",postId,"Someone commented on your post.");res.status(201).json({success:true,comment:{id:Number(r.lastInsertRowid),postId,userId:req.user.id,content:body}});}catch(e){next(e);}});
@@ -140,10 +146,70 @@ router.get("/messages/conversations/:id/typing",(req,res,next)=>{try{
  if(!other||blockedBetween(req.user.id,other.user_id))return res.json({success:true,typing:false});
  const at=typingUsers.get(id+":"+other.user_id)||0;res.json({success:true,typing:Date.now()-at<5000});
  }catch(e){next(e);}});
-// STEP 14 — In-app notifications.
-router.get("/notifications",(req,res,next)=>{try{const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});const rows=db.prepare("SELECT id,actor_id AS actorId,type,entity_type AS entityType,entity_id AS entityId,message,read_at AS readAt,created_at AS createdAt FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?").all(req.user.id,p.limit,p.offset);const unread=db.prepare("SELECT COUNT(*) total FROM notifications WHERE user_id=? AND read_at IS NULL").get(req.user.id).total;res.json({success:true,notifications:rows,unreadCount:unread,pagination:{page:p.page,limit:p.limit}});}catch(e){next(e);}});
-router.patch("/notifications/:id/read",(req,res,next)=>{try{const r=db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND user_id=?").run(Number(req.params.id),req.user.id);if(!r.changes)return res.status(404).json({success:false,message:"Notification not found"});res.json({success:true});}catch(e){next(e);}});
-router.post("/notifications/read-all",(req,res,next)=>{try{const r=db.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE user_id=? AND read_at IS NULL").run(req.user.id);res.json({success:true,updated:r.changes});}catch(e){next(e);}});
+// STEP 14 — Notification center, preferences, inbox controls and privacy.
+router.get("/notifications/unread-count",(req,res,next)=>{try{
+ const unread=db.prepare("SELECT COUNT(*) AS total FROM notifications WHERE user_id=? AND read_at IS NULL AND archived_at IS NULL").get(req.user.id).total;
+ res.json({success:true,unreadCount:unread});
+ }catch(e){next(e);}});
+router.get("/notifications/preferences",(req,res,next)=>{try{
+ const categories=db.prepare("SELECT category,in_app_enabled AS inAppEnabled,email_enabled AS emailEnabled,push_enabled AS pushEnabled FROM notification_preferences WHERE user_id=? ORDER BY category").all(req.user.id);
+ res.json({success:true,preferences:categories});
+ }catch(e){next(e);}});
+router.put("/notifications/preferences",(req,res,next)=>{try{
+ const values=req.body?.preferences;
+ if(!Array.isArray(values)||values.length>5)return res.status(422).json({success:false,message:"Preferences must be an array of up to five categories"});
+ const allowed=new Set(notificationCategories);
+ for(const item of values){if(!item||!allowed.has(item.category)||![true,false,0,1].includes(item.inAppEnabled))return res.status(422).json({success:false,message:"Invalid notification preference"});}
+ const upsert=db.prepare("INSERT INTO notification_preferences(user_id,category,in_app_enabled,email_enabled,push_enabled) VALUES(?,?,?,?,?) ON CONFLICT(user_id,category) DO UPDATE SET in_app_enabled=excluded.in_app_enabled,email_enabled=excluded.email_enabled,push_enabled=excluded.push_enabled");
+ for(const item of values)upsert.run(req.user.id,item.category,item.inAppEnabled?1:0,0,0);
+ const preferences=db.prepare("SELECT category,in_app_enabled AS inAppEnabled,email_enabled AS emailEnabled,push_enabled AS pushEnabled FROM notification_preferences WHERE user_id=? ORDER BY category").all(req.user.id);
+ res.json({success:true,preferences});
+ }catch(e){next(e);}});
+router.get("/notifications",(req,res,next)=>{try{
+ const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});
+ const unreadOnly=req.query.unread==="true",archived=req.query.archived==="true",type=typeof req.query.type==="string"?req.query.type:"";
+ if(type&&!notificationCategories.includes(type))return res.status(422).json({success:false,message:"Invalid notification type"});
+ const where=["user_id=?","archived_at IS "+(archived?"NOT NULL":"NULL")],args=[req.user.id];
+ if(unreadOnly){where.push("read_at IS NULL");}
+ if(type){where.push("type=?");args.push(type);}
+ const rows=db.prepare("SELECT id,actor_id AS actorId,type,entity_type AS entityType,entity_id AS entityId,message,read_at AS readAt,archived_at AS archivedAt,created_at AS createdAt FROM notifications WHERE "+where.join(" AND ")+" ORDER BY id DESC LIMIT ? OFFSET ?").all(...args,p.limit,p.offset);
+ const unread=db.prepare("SELECT COUNT(*) AS total FROM notifications WHERE user_id=? AND read_at IS NULL AND archived_at IS NULL").get(req.user.id).total;
+ const total=db.prepare("SELECT COUNT(*) AS total FROM notifications WHERE "+where.join(" AND ")).get(...args).total;
+ res.json({success:true,notifications:rows,unreadCount:unread,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)}});
+ }catch(e){next(e);}});
+router.patch("/notifications/:id/read",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(422).json({success:false,message:"Invalid notification"});
+ const r=db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND user_id=? AND archived_at IS NULL").run(id,req.user.id);
+ if(!r.changes)return res.status(404).json({success:false,message:"Notification not found"});
+ res.json({success:true});
+ }catch(e){next(e);}});
+router.post("/notifications/read-all",(req,res,next)=>{try{
+ const r=db.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE user_id=? AND read_at IS NULL AND archived_at IS NULL").run(req.user.id);
+ res.json({success:true,updated:r.changes});
+ }catch(e){next(e);}});
+router.patch("/notifications/:id/archive",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(422).json({success:false,message:"Invalid notification"});
+ const r=db.prepare("UPDATE notifications SET archived_at=COALESCE(archived_at,CURRENT_TIMESTAMP) WHERE id=? AND user_id=?").run(id,req.user.id);
+ if(!r.changes)return res.status(404).json({success:false,message:"Notification not found"});
+ res.json({success:true,archived:true});
+ }catch(e){next(e);}});
+router.delete("/notifications/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(422).json({success:false,message:"Invalid notification"});
+ const r=db.prepare("DELETE FROM notifications WHERE id=? AND user_id=?").run(id,req.user.id);
+ if(!r.changes)return res.status(404).json({success:false,message:"Notification not found"});
+ res.json({success:true,deleted:true});
+ }catch(e){next(e);}});
+router.post("/notifications/bulk",(req,res,next)=>{try{
+ const ids=req.body?.ids,action=req.body?.action;
+ if(!Array.isArray(ids)||ids.length<1||ids.length>100||ids.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(ids).size!==ids.length||!["read","archive","delete"].includes(action))return res.status(422).json({success:false,message:"Provide 1–100 unique notification IDs and a valid action"});
+ const stmt=action==="read"?db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE user_id=? AND id=?"):action==="archive"?db.prepare("UPDATE notifications SET archived_at=COALESCE(archived_at,CURRENT_TIMESTAMP) WHERE user_id=? AND id=?"):db.prepare("DELETE FROM notifications WHERE user_id=? AND id=?");
+ let updated=0;for(const id of ids)updated+=stmt.run(req.user.id,id).changes;
+ res.json({success:true,updated,action});
+ }catch(e){next(e);}});
+router.delete("/notifications/read",(req,res,next)=>{try{
+ const r=db.prepare("DELETE FROM notifications WHERE user_id=? AND read_at IS NOT NULL").run(req.user.id);
+ res.json({success:true,deleted:r.changes});
+ }catch(e){next(e);}});
 
 // STEP 15 — Brand campaign marketplace and creator applications.
 router.post("/brands/campaigns",(req,res,next)=>{try{const title=typeof req.body?.title==="string"?req.body.title.trim():"",description=typeof req.body?.description==="string"?req.body.description.trim():"",budget=Number(req.body?.budgetMinor);if(title.length<3||title.length>120||description.length<10||description.length>5000||!Number.isSafeInteger(budget)||budget<0||budget>100000000000)return res.status(422).json({success:false,message:"Provide a valid title, description and budgetMinor amount"});const currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";const r=db.prepare("INSERT INTO brand_campaigns(brand_user_id,title,description,budget_minor,currency,status) VALUES(?,?,?,?,?,'draft')").run(req.user.id,title,description,budget,currency);res.status(201).json({success:true,campaignId:Number(r.lastInsertRowid),status:"draft"});}catch(e){next(e);}});
