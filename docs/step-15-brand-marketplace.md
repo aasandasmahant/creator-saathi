@@ -29,3 +29,21 @@ A campaign's budget is a declared amount only. Step 15 does not collect escrow, 
 ## Verification
 
 Run the repository CI workflow. The API integration suite should cover campaign ownership, visibility, duplicate application rejection, applicant withdrawal, brand accept/reject, closed campaign behavior, notifications, and audit logging.
+
+
+## Step 15 security controls
+
+- Every `/brands` endpoint is behind the shared bearer-token authentication middleware; inactive accounts are rejected by that middleware.
+- Campaign reads expose only open campaigns to other accounts and restrict paused/draft/closed campaign details to the owner.
+- Campaign status transitions are an explicit state machine: draft → open; open → paused/closed; paused → open/closed. Closed campaigns are terminal.
+- Campaign and application mutations are scoped to the authenticated campaign owner or applicant. A different account cannot review, withdraw, edit, or delete another account's records.
+- Application inbox responses intentionally omit creator email addresses and other private account contact fields. Use the in-app messaging/contact workflow only after the relevant consent and authorization checks.
+- Campaign and proposal text lengths, numeric IDs, pagination, currency codes, budgets, and budget filter ranges are validated; SQL values remain parameterized.
+- A database uniqueness constraint prevents duplicate applications, including concurrent duplicate submissions.
+- Notification delivery follows the recipient's Step 14 in-app preference.
+- Application decisions use a pending-only conditional update to prevent repeat decisions.
+- Regression tests cover authentication, applicant privacy, owner isolation, invalid state transitions, duplicate submissions and invalid budget filters.
+
+## Security boundaries not yet provided
+
+This step does not yet provide verified brand/KYB onboarding, legal identity checks, signed sponsorship contracts, escrow/fund verification, file uploads, off-platform contact verification, fraud scoring, dispute resolution, or a production-grade multi-instance abuse/rate-limiting service. Do not describe a brand or campaign as verified, funded, guaranteed, or legally approved. Those controls require their own implementation and operational review.
