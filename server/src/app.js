@@ -6,6 +6,7 @@ const helmet = require("helmet");
 const { clientOrigins } = require("./config/env");
 const routes = require("./routes");
 const { notFound, errorHandler } = require("./middleware/errorHandler");
+const { createRateLimiter } = require("./middleware/rateLimit");
 
 const app = express();
 
@@ -24,6 +25,9 @@ app.use(cors({
   allowedHeaders: ["Content-Type", "Authorization"]
 }));
 app.use(express.json({ limit: "100kb" }));
+const testMode = process.env.NODE_ENV === "test";
+app.use("/api/auth/login", createRateLimiter({ scope: "auth-login", limit: testMode ? 1000 : 10, windowSeconds: 15 * 60 }));
+app.use("/api/auth/register", createRateLimiter({ scope: "auth-register", limit: testMode ? 1000 : 5, windowSeconds: 60 * 60 }));
 app.use("/api", routes);
 app.use(notFound);
 app.use(errorHandler);
