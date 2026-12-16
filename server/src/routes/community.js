@@ -3,7 +3,7 @@ const express = require("express");
 const { db } = require("../config/database");
 const { requireAuth, requireRole } = require("../middleware/auth");
 const router = express.Router();
-router.use(["/community","/messages","/notifications","/brands","/creator","/admin/finance"],requireAuth);
+router.use(["/community","/messages","/notifications","/brands","/creator","/admin/finance","/admin/chat"],requireAuth);
 const pageArgs = q => { const page=Number(q.page||1), limit=Number(q.limit||20); return Number.isSafeInteger(page)&&page>0&&page<=10000&&Number.isSafeInteger(limit)&&limit>0&&limit<=50?{page,limit,offset:(page-1)*limit}:null; };
 const notify = (userId, actorId, type, entityType, entityId, message) => db.prepare("INSERT INTO notifications(user_id,actor_id,type,entity_type,entity_id,message) VALUES(?,?,?,?,?,?)").run(userId,actorId,type,entityType,entityId,message);
 const isMember = (conversationId,userId) => !!db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?").get(conversationId,userId);
@@ -41,7 +41,8 @@ router.post("/messages/conversations",(req,res,next)=>{try{
  const low=Math.min(req.user.id,other),high=Math.max(req.user.id,other);
  db.exec("BEGIN IMMEDIATE");
  try {
-   const existing=db.prepare("SELECT conversation_id AS id FROM direct_conversation_pairs WHERE user_low_id=? AND user_high_id=?").get(low,high);
+   let existing=db.prepare("SELECT conversation_id AS id FROM direct_conversation_pairs WHERE user_low_id=? AND user_high_id=?").get(low,high);
+   if(!existing){existing=db.prepare("SELECT c.id FROM conversations c JOIN conversation_members a ON a.conversation_id=c.id AND a.user_id=? JOIN conversation_members b ON b.conversation_id=c.id AND b.user_id=? WHERE (SELECT COUNT(*) FROM conversation_members m WHERE m.conversation_id=c.id)=2 ORDER BY c.id LIMIT 1").get(low,high);if(existing)db.prepare("INSERT OR IGNORE INTO direct_conversation_pairs(user_low_id,user_high_id,conversation_id) VALUES(?,?,?)").run(low,high,existing.id);}
    if(existing){db.exec("COMMIT");return res.json({success:true,conversationId:existing.id,existing:true});}
    const c=db.prepare("INSERT INTO conversations DEFAULT VALUES").run(),id=Number(c.lastInsertRowid);
    db.prepare("INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?),(?,?)").run(id,req.user.id,id,other);
@@ -109,6 +110,23 @@ router.post("/messages/:id/report",(req,res,next)=>{try{
  const r=db.prepare("INSERT OR IGNORE INTO message_reports(message_id,reporter_id,reason) VALUES(?,?,?)").run(id,req.user.id,reason);
  if(!r.changes)return res.status(409).json({success:false,message:"You already reported this message"});
  res.status(201).json({success:true,reported:true});
+ }catch(e){next(e);}});
+router.get("/messages/search",(req,res,next)=>{try{
+ const q=typeof req.query.q==="string"?req.query.q.trim():"";if(q.length<2||q.length>100)return res.status(422).json({success:false,message:"Search query must be 2–100 characters"});
+ const term="%"+q.replace(/[\\%_]/g,"\\router.post("/messages/conversations/:id/typing"")+"%";
+ const rows=db.prepare("SELECT m.id,m.conversation_id AS conversationId,m.sender_id AS senderId,m.body,m.created_at AS createdAt FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=? WHERE m.body LIKE ? ESCAPE '\\' AND NOT EXISTS (SELECT 1 FROM conversation_members x JOIN conversation_blocks b ON ((b.blocker_id=x.user_id AND b.blocked_id=cm.user_id) OR (b.blocker_id=cm.user_id AND b.blocked_id=x.user_id)) WHERE x.conversation_id=m.conversation_id AND x.user_id<>cm.user_id) ORDER BY m.id DESC LIMIT 50").all(req.user.id,term);
+ res.json({success:true,messages:rows});
+ }catch(e){next(e);}});
+router.get("/admin/chat/reports",requireRole("owner_admin","admin"),(req,res,next)=>{try{
+ const rows=db.prepare("SELECT r.id,r.message_id AS messageId,r.reporter_id AS reporterId,r.reason,r.status,r.created_at AS createdAt,m.sender_id AS senderId,m.body,m.conversation_id AS conversationId FROM message_reports r JOIN messages m ON m.id=r.message_id ORDER BY r.id DESC LIMIT 200").all();
+ res.json({success:true,reports:rows});
+ }catch(e){next(e);}});
+router.patch("/admin/chat/reports/:id",requireRole("owner_admin","admin"),(req,res,next)=>{try{
+ const status=req.body?.status;if(!["reviewed","dismissed","actioned"].includes(status))return res.status(422).json({success:false,message:"Invalid report status"});
+ const r=db.prepare("UPDATE message_reports SET status=? WHERE id=? AND status='open'").run(status,Number(req.params.id));
+ if(!r.changes)return res.status(404).json({success:false,message:"Open report not found"});
+ db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"chat.report.review",JSON.stringify({reportId:Number(req.params.id),status}));
+ res.json({success:true,status});
  }catch(e){next(e);}});
 router.post("/messages/conversations/:id/typing",(req,res,next)=>{try{
  const id=Number(req.params.id);if(!chatMember(req,res,id))return;
