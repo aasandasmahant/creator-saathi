@@ -139,6 +139,17 @@ router.post("/login", async (req, res, next) => {
   }
 });
 
+router.post("/logout", requireAuth, (req, res, next) => {
+  try {
+    const tokenHash = crypto.createHash("sha256").update(req.accessToken).digest("hex");
+    db.prepare("INSERT OR IGNORE INTO revoked_access_tokens (token_hash, expires_at) VALUES (?, ?)")
+      .run(tokenHash, req.authPayload.exp);
+    return res.json({ success: true, message: "Signed out successfully" });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get("/me", requireAuth, (req, res) => {
   res.json({ success: true, user: publicUser(req.user) });
 });

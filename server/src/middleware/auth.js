@@ -61,6 +61,17 @@ function requireAuth(req, res, next) {
   }
 
   try {
+    const tokenHash = crypto.createHash("sha256").update(match[1]).digest("hex");
+    const revoked = db.prepare(
+      "SELECT 1 FROM revoked_access_tokens WHERE token_hash = ? AND expires_at > ?"
+    ).get(tokenHash, Math.floor(Date.now() / 1000));
+    if (revoked) {
+      return res.status(401).json({
+        success: false,
+        message: "Access token has been revoked"
+      });
+    }
+
     const user = db.prepare(
       "SELECT id, name, email, role, status FROM users WHERE id = ?"
     ).get(payload.sub);
@@ -73,6 +84,8 @@ function requireAuth(req, res, next) {
     }
 
     req.user = user;
+    req.accessToken = match[1];
+    req.authPayload = payload;
     return next();
   } catch (error) {
     return next(error);
