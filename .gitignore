@@ -1,8 +1,40 @@
+# Dependencies
 node_modules/
-client/node_modules/
-server/node_modules/
+**/node_modules/
+
+# Environment and secrets
 .env
-server/.env
-client/.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Build and test output
+dist/
+**/dist/
+coverage/
+.vite/
+**/.vite/
+
+# Runtime logs and process files
 *.log
-database/*.sqlite-journal
+logs/*
+!logs/.gitkeep
+**/logs/*.log
+*.pid
+*.pid.lock
+
+# Local databases and SQLite runtime files
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Temporary and operating-system files
+tmp/
+temp/
+.DS_Store
