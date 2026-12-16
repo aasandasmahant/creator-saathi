@@ -511,3 +511,47 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
     db.prepare("UPDATE users SET role='user' WHERE id=?").run(me.id);
   }
 });
+
+
+test("Step 15 brand marketplace enforces discovery, ownership and application lifecycle", async () => {
+  const headers = token => ({Authorization:`Bearer ${token}`,"Content-Type":"application/json"});
+  const register = async name => {
+    const response=await fetch(`${baseUrl}/api/auth/register`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(response.status,201);return (await response.json()).accessToken;
+  };
+  const brandToken=await register("Step Fifteen Brand");
+  const creatorToken=await register("Step Fifteen Creator");
+  const outsiderToken=await register("Step Fifteen Outsider");
+  const create=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Verified creator launch",description:"Create a product demonstration for our new launch.",budgetMinor:250000,currency:"INR"})});
+  assert.equal(create.status,201);
+  const campaignId=(await create.json()).campaignId;
+  const hidden=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}`,{headers:headers(outsiderToken)});
+  assert.equal(hidden.status,404);
+  const opened=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(opened.status,200);
+  const found=await fetch(`${baseUrl}/api/brands/campaigns?q=Verified&currency=INR`,{headers:headers(creatorToken)});
+  const foundBody=await found.json();assert.equal(found.status,200);assert.ok(foundBody.campaigns.some(x=>x.id===campaignId));
+  const apply=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"I can deliver a creator-led product demo and report measurable engagement."})});
+  assert.equal(apply.status,201);
+  const applicationId=(await apply.json()).applicationId;
+  const duplicate=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"A second proposal for the same campaign."})});
+  assert.equal(duplicate.status,409);
+  const received=await fetch(`${baseUrl}/api/brands/applications?status=pending`,{headers:headers(brandToken)});
+  assert.ok((await received.json()).applications.some(x=>x.id===applicationId));
+  const forbidden=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(outsiderToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(forbidden.status,403);
+  const withdraw=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(creatorToken),body:JSON.stringify({status:"withdrawn"})});
+  assert.equal(withdraw.status,200);
+  const staleDecision=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(staleDecision.status,409);
+  const close=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"closed"})});
+  assert.equal(close.status,200);
+  const reopen=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(reopen.status,409);
+  const ownDraft=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Draft campaign",description:"A draft that can be deleted before publishing.",budgetMinor:0,currency:"INR"})});
+  const draftId=(await ownDraft.json()).campaignId;
+  const deleted=await fetch(`${baseUrl}/api/brands/campaigns/${draftId}`,{method:"DELETE",headers:headers(brandToken)});
+  assert.equal(deleted.status,200);
+  const audit=db.prepare("SELECT COUNT(*) AS total FROM admin_audit_logs WHERE action LIKE 'brand.%'").get().total;
+  assert.ok(audit>=4);
+});
