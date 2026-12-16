@@ -16,12 +16,112 @@ router.post("/community/posts/:postId/comments",(req,res,next)=>{try{const postI
 router.get("/community/posts/:postId/comments",(req,res,next)=>{try{const postId=Number(req.params.postId),p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});const post=db.prepare("SELECT id FROM posts WHERE id=? AND status='published'").get(postId);if(!post)return res.status(404).json({success:false,message:"Published post not found"});const total=db.prepare("SELECT COUNT(*) total FROM comments WHERE post_id=?").get(postId).total;const comments=db.prepare("SELECT c.id,c.user_id AS userId,COALESCE(cp.display_name,u.name) AS displayName,c.content,c.created_at AS createdAt FROM comments c JOIN users u ON u.id=c.user_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE c.post_id=? ORDER BY c.id DESC LIMIT ? OFFSET ?").all(postId,p.limit,p.offset);res.json({success:true,comments,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)}});}catch(e){next(e);}});
 router.delete("/community/comments/:commentId",(req,res,next)=>{try{const id=Number(req.params.commentId);const r=db.prepare("DELETE FROM comments WHERE id=? AND user_id=?").run(id,req.user.id);if(!r.changes)return res.status(404).json({success:false,message:"Your comment was not found"});res.json({success:true});}catch(e){next(e);}});
 
-// STEP 13 — Private one-to-one conversations.
-router.post("/messages/conversations",(req,res,next)=>{try{const other=Number(req.body?.userId);if(!Number.isSafeInteger(other)||other<1||other===req.user.id)return res.status(422).json({success:false,message:"A valid recipient is required"});if(!db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(other))return res.status(404).json({success:false,message:"Recipient not found"});const existing=db.prepare("SELECT c.id FROM conversations c JOIN conversation_members a ON a.conversation_id=c.id AND a.user_id=? JOIN conversation_members b ON b.conversation_id=c.id AND b.user_id=? WHERE (SELECT COUNT(*) FROM conversation_members m WHERE m.conversation_id=c.id)=2 ORDER BY c.id LIMIT 1").get(req.user.id,other);if(existing)return res.json({success:true,conversationId:existing.id,existing:true});const c=db.prepare("INSERT INTO conversations DEFAULT VALUES").run();const id=Number(c.lastInsertRowid);db.prepare("INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?),(?,?)").run(id,req.user.id,id,other);res.status(201).json({success:true,conversationId:id,existing:false});}catch(e){next(e);}});
-router.get("/messages/conversations",(req,res,next)=>{try{const conversations=db.prepare("SELECT c.id,c.updated_at AS updatedAt,(SELECT body FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS lastMessage,(SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id AND m.sender_id<>? AND m.read_at IS NULL) AS unreadCount FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id WHERE cm.user_id=? ORDER BY c.updated_at DESC LIMIT 100").all(req.user.id,req.user.id);res.json({success:true,conversations});}catch(e){next(e);}});
-router.get("/messages/conversations/:id",(req,res,next)=>{try{const id=Number(req.params.id),p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});if(!isMember(id,req.user.id))return res.status(404).json({success:false,message:"Conversation not found"});const messages=db.prepare("SELECT id,sender_id AS senderId,body,read_at AS readAt,created_at AS createdAt FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ? OFFSET ?").all(id,p.limit,p.offset);db.prepare("UPDATE messages SET read_at=CURRENT_TIMESTAMP WHERE conversation_id=? AND sender_id<>? AND read_at IS NULL").run(id,req.user.id);res.json({success:true,messages:messages.reverse(),pagination:{page:p.page,limit:p.limit}});}catch(e){next(e);}});
-router.post("/messages/conversations/:id",(req,res,next)=>{try{const id=Number(req.params.id),body=typeof req.body?.body==="string"?req.body.body.trim():"";if(!isMember(id,req.user.id))return res.status(404).json({success:false,message:"Conversation not found"});if(!body||body.length>5000)return res.status(422).json({success:false,message:"Message must be 1–5000 characters"});const result=db.prepare("INSERT INTO messages(conversation_id,sender_id,body) VALUES(?,?,?)").run(id,req.user.id,body);db.prepare("UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=?").run(id);const others=db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?").all(id,req.user.id);for(const x of others)notify(x.user_id,req.user.id,"message","conversation",id,"You received a new message.");res.status(201).json({success:true,message:{id:Number(result.lastInsertRowid),conversationId:id,senderId:req.user.id,body}});}catch(e){next(e);}});
-
+// STEP 13 — Secure private messaging, polling updates and abuse controls.
+const chatWindows = new Map();
+const typingUsers = new Map();
+function consumeChatLimit(key, limit, windowMs) {
+  const now=Date.now(), entry=chatWindows.get(key);
+  if(!entry||now-entry.start>=windowMs){chatWindows.set(key,{start:now,count:1});return true;}
+  if(entry.count>=limit)return false;
+  entry.count++;return true;
+}
+function blockedBetween(a,b) {
+  return !!db.prepare("SELECT 1 FROM conversation_blocks WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)").get(a,b,b,a);
+}
+function chatMember(req,res,id) {
+  if(!Number.isSafeInteger(id)||id<1||!isMember(id,req.user.id)){res.status(404).json({success:false,message:"Conversation not found"});return false;}
+  return true;
+}
+router.post("/messages/conversations",(req,res,next)=>{try{
+ const other=Number(req.body?.userId);
+ if(!Number.isSafeInteger(other)||other<1||other===req.user.id)return res.status(422).json({success:false,message:"A valid recipient is required"});
+ if(!consumeChatLimit("conversation:"+req.user.id,10,60000))return res.status(429).json({success:false,message:"Too many new conversations. Try again shortly."});
+ if(!db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(other))return res.status(404).json({success:false,message:"Recipient not found"});
+ if(blockedBetween(req.user.id,other))return res.status(403).json({success:false,message:"Messaging is unavailable for this user pair"});
+ const low=Math.min(req.user.id,other),high=Math.max(req.user.id,other);
+ db.exec("BEGIN IMMEDIATE");
+ try {
+   const existing=db.prepare("SELECT conversation_id AS id FROM direct_conversation_pairs WHERE user_low_id=? AND user_high_id=?").get(low,high);
+   if(existing){db.exec("COMMIT");return res.json({success:true,conversationId:existing.id,existing:true});}
+   const c=db.prepare("INSERT INTO conversations DEFAULT VALUES").run(),id=Number(c.lastInsertRowid);
+   db.prepare("INSERT INTO conversation_members(conversation_id,user_id) VALUES(?,?),(?,?)").run(id,req.user.id,id,other);
+   db.prepare("INSERT INTO direct_conversation_pairs(user_low_id,user_high_id,conversation_id) VALUES(?,?,?)").run(low,high,id);
+   db.exec("COMMIT");return res.status(201).json({success:true,conversationId:id,existing:false});
+ } catch(error){try{db.exec("ROLLBACK");}catch{} throw error;}
+ }catch(e){next(e);}});
+router.get("/messages/conversations",(req,res,next)=>{try{
+ const conversations=db.prepare("SELECT c.id,c.updated_at AS updatedAt,(SELECT body FROM messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS lastMessage,(SELECT COUNT(*) FROM messages m WHERE m.conversation_id=c.id AND m.sender_id<>? AND m.read_at IS NULL) AS unreadCount FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id WHERE cm.user_id=? AND NOT EXISTS (SELECT 1 FROM conversation_members other JOIN conversation_blocks b ON ((b.blocker_id=other.user_id AND b.blocked_id=cm.user_id) OR (b.blocker_id=cm.user_id AND b.blocked_id=other.user_id)) WHERE other.conversation_id=c.id AND other.user_id<>cm.user_id) ORDER BY c.updated_at DESC LIMIT 100").all(req.user.id,req.user.id);
+ res.json({success:true,conversations});
+ }catch(e){next(e);}});
+router.get("/messages/conversations/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id),p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});
+ if(!chatMember(req,res,id))return;
+ const after=req.query.after===undefined?null:Number(req.query.after);
+ if(after!==null&&(!Number.isSafeInteger(after)||after<0))return res.status(422).json({success:false,message:"Invalid message cursor"});
+ const messages=after===null
+ ?db.prepare("SELECT id,sender_id AS senderId,body,read_at AS readAt,created_at AS createdAt FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ? OFFSET ?").all(id,p.limit,p.offset).reverse()
+ :db.prepare("SELECT id,sender_id AS senderId,body,read_at AS readAt,created_at AS createdAt FROM messages WHERE conversation_id=? AND id>? ORDER BY id ASC LIMIT 100").all(id,after);
+ db.prepare("UPDATE messages SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE conversation_id=? AND sender_id<>? AND read_at IS NULL").run(id,req.user.id);
+ res.json({success:true,messages,pagination:{page:p.page,limit:p.limit},nextCursor:messages.length?messages[messages.length-1].id:after||0});
+ }catch(e){next(e);}});
+router.post("/messages/conversations/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id),body=typeof req.body?.body==="string"?req.body.body.trim():"";
+ if(!chatMember(req,res,id))return;
+ if(!body||body.length>5000)return res.status(422).json({success:false,message:"Message must be 1–5000 characters"});
+ if(!consumeChatLimit("message:"+req.user.id,30,60000))return res.status(429).json({success:false,message:"Message rate limit reached. Try again shortly."});
+ const other=db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?").get(id,req.user.id);
+ if(!other||blockedBetween(req.user.id,other.user_id))return res.status(403).json({success:false,message:"Messaging is blocked for this conversation"});
+ const result=db.prepare("INSERT INTO messages(conversation_id,sender_id,body) VALUES(?,?,?)").run(id,req.user.id,body);
+ db.prepare("UPDATE conversations SET updated_at=CURRENT_TIMESTAMP WHERE id=?").run(id);
+ notify(other.user_id,req.user.id,"message","conversation",id,"You received a new message.");
+ res.status(201).json({success:true,message:{id:Number(result.lastInsertRowid),conversationId:id,senderId:req.user.id,body}});
+ }catch(e){next(e);}});
+router.patch("/messages/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id),body=typeof req.body?.body==="string"?req.body.body.trim():"";
+ if(!Number.isSafeInteger(id)||id<1||!body||body.length>5000)return res.status(422).json({success:false,message:"Message body must be 1–5000 characters"});
+ const m=db.prepare("SELECT id,conversation_id,sender_id,created_at FROM messages WHERE id=?").get(id);
+ if(!m||!isMember(m.conversation_id,req.user.id))return res.status(404).json({success:false,message:"Message not found"});
+ if(m.sender_id!==req.user.id)return res.status(403).json({success:false,message:"You can edit only your own messages"});
+ if(Date.now()-Date.parse(m.created_at.replace(" ","T")+"Z")>15*60*1000)return res.status(409).json({success:false,message:"Edit window has expired"});
+ db.prepare("UPDATE messages SET body=? WHERE id=? AND sender_id=?").run(body,id,req.user.id);
+ res.json({success:true,message:{id,body,edited:true}});
+ }catch(e){next(e);}});
+router.delete("/messages/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id),m=db.prepare("SELECT id,conversation_id,sender_id,created_at FROM messages WHERE id=?").get(id);
+ if(!m||!isMember(m.conversation_id,req.user.id))return res.status(404).json({success:false,message:"Message not found"});
+ if(m.sender_id!==req.user.id)return res.status(403).json({success:false,message:"You can delete only your own messages"});
+ if(Date.now()-Date.parse(m.created_at.replace(" ","T")+"Z")>15*60*1000)return res.status(409).json({success:false,message:"Delete window has expired"});
+ db.prepare("UPDATE messages SET body='[Message deleted]' WHERE id=? AND sender_id=?").run(id,req.user.id);
+ res.json({success:true,deleted:true});
+ }catch(e){next(e);}});
+router.post("/messages/users/:userId/block",(req,res,next)=>{try{
+ const target=Number(req.params.userId);if(!Number.isSafeInteger(target)||target<1||target===req.user.id)return res.status(422).json({success:false,message:"Invalid user"});
+ if(!db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(target))return res.status(404).json({success:false,message:"User not found"});
+ db.prepare("INSERT OR IGNORE INTO conversation_blocks(blocker_id,blocked_id) VALUES(?,?)").run(req.user.id,target);
+ res.status(201).json({success:true,blocked:true});
+ }catch(e){next(e);}});
+router.delete("/messages/users/:userId/block",(req,res,next)=>{try{db.prepare("DELETE FROM conversation_blocks WHERE blocker_id=? AND blocked_id=?").run(req.user.id,Number(req.params.userId));res.json({success:true,blocked:false});}catch(e){next(e);}});
+router.post("/messages/:id/report",(req,res,next)=>{try{
+ const id=Number(req.params.id),reason=typeof req.body?.reason==="string"?req.body.reason.trim().slice(0,500):"";
+ const m=db.prepare("SELECT id,conversation_id FROM messages WHERE id=?").get(id);
+ if(!m||!isMember(m.conversation_id,req.user.id))return res.status(404).json({success:false,message:"Message not found"});
+ if(!reason)return res.status(422).json({success:false,message:"A report reason is required"});
+ const r=db.prepare("INSERT OR IGNORE INTO message_reports(message_id,reporter_id,reason) VALUES(?,?,?)").run(id,req.user.id,reason);
+ if(!r.changes)return res.status(409).json({success:false,message:"You already reported this message"});
+ res.status(201).json({success:true,reported:true});
+ }catch(e){next(e);}});
+router.post("/messages/conversations/:id/typing",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!chatMember(req,res,id))return;
+ const other=db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?").get(id,req.user.id);
+ if(!other||blockedBetween(req.user.id,other.user_id))return res.status(403).json({success:false,message:"Typing status unavailable"});
+ const key=id+":"+req.user.id;typingUsers.set(key,Date.now());res.json({success:true});
+ }catch(e){next(e);}});
+router.get("/messages/conversations/:id/typing",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!chatMember(req,res,id))return;
+ const other=db.prepare("SELECT user_id FROM conversation_members WHERE conversation_id=? AND user_id<>?").get(id,req.user.id);
+ if(!other||blockedBetween(req.user.id,other.user_id))return res.json({success:true,typing:false});
+ const at=typingUsers.get(id+":"+other.user_id)||0;res.json({success:true,typing:Date.now()-at<5000});
+ }catch(e){next(e);}});
 // STEP 14 — In-app notifications.
 router.get("/notifications",(req,res,next)=>{try{const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});const rows=db.prepare("SELECT id,actor_id AS actorId,type,entity_type AS entityType,entity_id AS entityId,message,read_at AS readAt,created_at AS createdAt FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?").all(req.user.id,p.limit,p.offset);const unread=db.prepare("SELECT COUNT(*) total FROM notifications WHERE user_id=? AND read_at IS NULL").get(req.user.id).total;res.json({success:true,notifications:rows,unreadCount:unread,pagination:{page:p.page,limit:p.limit}});}catch(e){next(e);}});
 router.patch("/notifications/:id/read",(req,res,next)=>{try{const r=db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND user_id=?").run(Number(req.params.id),req.user.id);if(!r.changes)return res.status(404).json({success:false,message:"Notification not found"});res.json({success:true});}catch(e){next(e);}});
