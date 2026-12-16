@@ -139,7 +139,7 @@ router.post("/login", async (req, res, next) => {
   }
 });
 
-router.get("/me", requireAuth, (req, res) => {
+router.post("/logout", requireAuth, (req, res, next) => {\n  try {\n    const tokenHash = crypto.createHash("sha256").update(req.accessToken).digest("hex");\n    db.prepare("INSERT OR IGNORE INTO revoked_access_tokens (token_hash, expires_at) VALUES (?, ?)")\n      .run(tokenHash, req.authPayload.exp);\n    return res.json({ success: true, message: "Signed out successfully" });\n  } catch (error) {\n    return next(error);\n  }\n});\n\nrouter.get("/me", requireAuth, (req, res) => {
   res.json({ success: true, user: publicUser(req.user) });
 });
 
