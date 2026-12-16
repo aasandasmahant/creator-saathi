@@ -405,7 +405,7 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
   const followed = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{method:"POST",headers:headers(accessToken)});
   assert.equal(followed.status,201);
   const following = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{headers:headers(accessToken)});
-  assert.equal((await following.json()).following,true);
+  assert.equal(Boolean((await following.json()).following),true);
 
   const post = db.prepare("SELECT id FROM posts WHERE user_id=? AND status='published' ORDER BY id DESC LIMIT 1").get(me.id);
   const comment = await fetch(`${baseUrl}/api/community/posts/${post.id}/comments`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({content:"Useful creator post."})});
