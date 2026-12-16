@@ -58,7 +58,7 @@ test("GET /api/database/status reports every required application table", async 
   assert.equal(response.status, 200);
   assert.equal(body.success, true);
   assert.equal(body.database.status, "healthy");
-  assert.equal(body.database.requiredTablesCount, 9);
+  assert.equal(body.database.requiredTablesCount, 17);
   assert.deepEqual(body.database.missingTables, []);
 });
 
