@@ -343,3 +343,5 @@ button:disabled { opacity:.55; cursor:not-allowed; }
 .hub-apply-form{display:grid;gap:8px;margin-top:12px}.hub-apply-form textarea{min-height:82px;padding:10px;border:1px solid #40506d;border-radius:8px;background:#0b1020;color:#f8fafc;font:inherit}
 
 .hub-notification-summary,.hub-notification-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0}.hub-notification-summary button,.hub-notification-actions button{padding:8px 11px;border:1px solid #52617d;border-radius:8px;background:#202c42;color:#f8fafc;cursor:pointer}.hub-notification-summary button.selected{background:#433879;border-color:#8b7be8}.hub-preference{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid #34425b;text-transform:capitalize}.hub-preference input{width:18px;height:18px}
+
+.notification-count{position:absolute;top:-5px;right:-6px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:#dc3545;color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}.top-actions .icon-btn{position:relative}
