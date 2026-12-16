@@ -3,7 +3,7 @@ const express = require("express");
 const { db } = require("../config/database");
 const { requireAuth, requireRole } = require("../middleware/auth");
 const router = express.Router();
-router.use(requireAuth);
+router.use(["/community","/messages","/notifications","/brands","/creator","/admin/finance"],requireAuth);
 const pageArgs = q => { const page=Number(q.page||1), limit=Number(q.limit||20); return Number.isSafeInteger(page)&&page>0&&page<=10000&&Number.isSafeInteger(limit)&&limit>0&&limit<=50?{page,limit,offset:(page-1)*limit}:null; };
 const notify = (userId, actorId, type, entityType, entityId, message) => db.prepare("INSERT INTO notifications(user_id,actor_id,type,entity_type,entity_id,message) VALUES(?,?,?,?,?,?)").run(userId,actorId,type,entityType,entityId,message);
 const isMember = (conversationId,userId) => !!db.prepare("SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?").get(conversationId,userId);
