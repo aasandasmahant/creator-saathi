@@ -67,3 +67,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS auth_rate_limits (
   reset_at INTEGER NOT NULL
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_reset ON auth_rate_limits(reset_at)');
+
+// Step 3 security: persist revoked access-token fingerprints until their expiry.
+db.exec(`CREATE TABLE IF NOT EXISTS revoked_access_tokens (
+  token_hash TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL,
+  revoked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_revoked_access_tokens_expiry ON revoked_access_tokens(expires_at)');
