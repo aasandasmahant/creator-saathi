@@ -83,7 +83,9 @@ function requireAuth(req, res, next) {
       });
     }
 
-    req.user = user;\n    req.accessToken = match[1];\n    req.authPayload = payload;
+    req.user = user;
+    req.accessToken = match[1];
+    req.authPayload = payload;
     return next();
   } catch (error) {
     return next(error);
