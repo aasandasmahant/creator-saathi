@@ -316,9 +316,50 @@ router.patch("/brands/applications/:id",(req,res,next)=>{try{
 }catch(e){next(e);}});
 // STEP 16 — Transparent creator ledger and withdrawal workflow. No payment is marked paid here.
 router.get("/creator/earnings",(req,res,next)=>{try{const entries=db.prepare("SELECT id,source_type AS sourceType,source_id AS sourceId,amount_minor AS amountMinor,currency,status,created_at AS createdAt FROM earnings_ledger WHERE creator_id=? ORDER BY id DESC LIMIT 200").all(req.user.id);const totals=db.prepare("SELECT currency,MAX(0,SUM(CASE WHEN status='available' THEN amount_minor ELSE 0 END)-COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status IN ('pending','approved','paid')),0)) AS availableMinor,SUM(CASE WHEN status='pending' THEN amount_minor ELSE 0 END)+COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status IN ('pending','approved')),0) AS pendingMinor,SUM(CASE WHEN status='paid' THEN amount_minor ELSE 0 END)+COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status='paid'),0) AS paidMinor FROM earnings_ledger WHERE creator_id=? GROUP BY currency").all(req.user.id,req.user.id,req.user.id,req.user.id);res.json({success:true,entries,totals});}catch(e){next(e);}});
-router.post("/creator/withdrawals",(req,res,next)=>{try{const amount=Number(req.body?.amountMinor),currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";if(!Number.isSafeInteger(amount)||amount<100||amount>100000000)return res.status(422).json({success:false,message:"Withdrawal must be at least 100 minor units"});const pending=db.prepare("SELECT 1 FROM withdrawal_requests WHERE creator_id=? AND status IN ('pending','approved')").get(req.user.id);if(pending)return res.status(409).json({success:false,message:"A withdrawal is already pending"});const available=db.prepare("SELECT COALESCE((SELECT SUM(amount_minor) FROM earnings_ledger WHERE creator_id=? AND currency=? AND status='available'),0)-COALESCE((SELECT SUM(amount_minor) FROM withdrawal_requests WHERE creator_id=? AND currency=? AND status IN ('pending','approved','paid')),0) AS total").get(req.user.id,currency,req.user.id,currency).total;if(amount>available)return res.status(422).json({success:false,message:"Insufficient available earnings"});const r=db.prepare("INSERT INTO withdrawal_requests(creator_id,amount_minor,currency) VALUES(?,?,?)").run(req.user.id,amount,currency);res.status(201).json({success:true,withdrawalId:Number(r.lastInsertRowid),status:"pending"});}catch(e){next(e);}});
+router.post("/creator/withdrawals",(req,res,next)=>{
+ try {
+  const amount=Number(req.body?.amountMinor);
+  const currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";
+  if(!Number.isSafeInteger(amount)||amount<100||amount>100000000)return res.status(422).json({success:false,message:"Withdrawal must be at least 100 minor units"});
+  // Serialize balance checks and reservation inserts so concurrent requests cannot spend the same balance.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+   const pending=db.prepare("SELECT 1 FROM withdrawal_requests WHERE creator_id=? AND status IN ('pending','approved') LIMIT 1").get(req.user.id);
+   if(pending){db.exec("ROLLBACK");return res.status(409).json({success:false,message:"A withdrawal is already pending"});}
+   const available=db.prepare("SELECT COALESCE((SELECT SUM(amount_minor) FROM earnings_ledger WHERE creator_id=? AND currency=? AND status='available'),0)-COALESCE((SELECT SUM(amount_minor) FROM withdrawal_requests WHERE creator_id=? AND currency=? AND status IN ('pending','approved','paid')),0) AS total").get(req.user.id,currency,req.user.id,currency).total;
+   if(amount>available){db.exec("ROLLBACK");return res.status(422).json({success:false,message:"Insufficient available earnings"});}
+   const r=db.prepare("INSERT INTO withdrawal_requests(creator_id,amount_minor,currency) VALUES(?,?,?)").run(req.user.id,amount,currency);
+   const withdrawalId=Number(r.lastInsertRowid);
+   db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"finance.withdrawal.requested",JSON.stringify({withdrawalId,amountMinor:amount,currency}));
+   db.exec("COMMIT");
+   return res.status(201).json({success:true,withdrawalId,status:"pending"});
+  } catch(error) {
+   try{db.exec("ROLLBACK");}catch{}
+   throw error;
+  }
+ } catch(e){next(e);}
+});
 router.get("/creator/withdrawals",(req,res,next)=>{try{const rows=db.prepare("SELECT id,amount_minor AS amountMinor,currency,status,admin_note AS adminNote,created_at AS createdAt,updated_at AS updatedAt FROM withdrawal_requests WHERE creator_id=? ORDER BY id DESC LIMIT 100").all(req.user.id);res.json({success:true,withdrawals:rows});}catch(e){next(e);}});
 router.post("/admin/finance/earnings",requireRole("owner_admin"),(req,res,next)=>{try{const creatorId=Number(req.body?.creatorId),sourceType=typeof req.body?.sourceType==="string"?req.body.sourceType.trim().slice(0,40):"",sourceId=Number(req.body?.sourceId),amount=Number(req.body?.amountMinor),currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";if(!Number.isSafeInteger(creatorId)||creatorId<1||!Number.isSafeInteger(sourceId)||sourceId<1||!sourceType||!Number.isSafeInteger(amount)||amount<1||amount>100000000)return res.status(422).json({success:false,message:"Invalid verified earnings entry"});if(!db.prepare("SELECT id FROM users WHERE id=? AND status='active'").get(creatorId))return res.status(404).json({success:false,message:"Creator account not found"});const r=db.prepare("INSERT OR IGNORE INTO earnings_ledger(creator_id,source_type,source_id,amount_minor,currency,status) VALUES(?,?,?,?,?,'available')").run(creatorId,sourceType,sourceId,amount,currency);if(!r.changes)return res.status(409).json({success:false,message:"This source has already been credited"});db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"finance.earnings.credit",JSON.stringify({creatorId,sourceType,sourceId,amountMinor:amount,currency}));res.status(201).json({success:true,entryId:Number(r.lastInsertRowid),status:"available"});}catch(e){if(String(e.code||"").startsWith("SQLITE_CONSTRAINT"))return res.status(409).json({success:false,message:"This source has already been credited"});next(e);}});
 router.get("/admin/finance/withdrawals",requireRole("owner_admin","admin"),(req,res,next)=>{try{const rows=db.prepare("SELECT w.id,w.creator_id AS creatorId,u.name,u.email,w.amount_minor AS amountMinor,w.currency,w.status,w.created_at AS createdAt FROM withdrawal_requests w JOIN users u ON u.id=w.creator_id ORDER BY w.id DESC LIMIT 200").all();res.json({success:true,withdrawals:rows});}catch(e){next(e);}});
-router.patch("/admin/finance/withdrawals/:id",requireRole("owner_admin"),(req,res,next)=>{try{const status=req.body?.status,note=typeof req.body?.adminNote==="string"?req.body.adminNote.trim().slice(0,500):"";if(!["approved","rejected"].includes(status))return res.status(422).json({success:false,message:"Only approve or reject is supported"});const r=db.prepare("UPDATE withdrawal_requests SET status=?,admin_note=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(status,note,Number(req.params.id));if(!r.changes)return res.status(404).json({success:false,message:"Pending withdrawal not found"});res.json({success:true,status});}catch(e){next(e);}});
+router.patch("/admin/finance/withdrawals/:id",requireRole("owner_admin"),(req,res,next)=>{
+ try {
+  const id=Number(req.params.id),status=req.body?.status;
+  const note=typeof req.body?.adminNote==="string"?req.body.adminNote.trim().slice(0,500):"";
+  if(!Number.isSafeInteger(id)||id<1||!["approved","rejected"].includes(status))return res.status(422).json({success:false,message:"Invalid withdrawal ID or status"});
+  db.exec("BEGIN IMMEDIATE");
+  try {
+   const current=db.prepare("SELECT creator_id,amount_minor,currency,status FROM withdrawal_requests WHERE id=?").get(id);
+   if(!current||current.status!=="pending"){db.exec("ROLLBACK");return res.status(404).json({success:false,message:"Pending withdrawal not found"});}
+   const r=db.prepare("UPDATE withdrawal_requests SET status=?,admin_note=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(status,note,id);
+   if(!r.changes){db.exec("ROLLBACK");return res.status(409).json({success:false,message:"Withdrawal status changed; refresh and try again"});}
+   db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"finance.withdrawal."+status,JSON.stringify({withdrawalId:id,creatorId:current.creator_id,amountMinor:current.amount_minor,currency:current.currency,note}));
+   db.exec("COMMIT");
+   return res.json({success:true,status});
+  } catch(error) {
+   try{db.exec("ROLLBACK");}catch{}
+   throw error;
+  }
+ }catch(e){next(e);}
+});
 module.exports=router;

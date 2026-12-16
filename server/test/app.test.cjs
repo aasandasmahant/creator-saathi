@@ -505,6 +505,15 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
     assert.equal(withdrawal.status,201);
     const overdraw = await fetch(`${baseUrl}/api/creator/withdrawals`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({amountMinor:600,currency:"INR"})});
     assert.equal(overdraw.status,409);
+    const requestAudit = db.prepare("SELECT COUNT(*) AS total FROM admin_audit_logs WHERE action='finance.withdrawal.requested'").get().total;
+    assert.ok(requestAudit >= 1);
+    const withdrawalId = (await withdrawal.json()).withdrawalId;
+    const approved = await fetch(`${baseUrl}/api/admin/finance/withdrawals/${withdrawalId}`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({status:"approved",adminNote:"Verified payout request"})});
+    assert.equal(approved.status,200);
+    const withdrawalAudit = db.prepare("SELECT COUNT(*) AS total FROM admin_audit_logs WHERE action='finance.withdrawal.approved'").get().total;
+    assert.ok(withdrawalAudit >= 1);
+    const approvedRows = await fetch(`${baseUrl}/api/creator/withdrawals`,{headers:headers(otherToken)});
+    assert.equal((await approvedRows.json()).withdrawals[0].status,"approved");
     const duplicateCredit = await fetch(`${baseUrl}/api/admin/finance/earnings`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({creatorId:otherId,sourceType:"verified_campaign",sourceId:campaignId,amountMinor:1000,currency:"INR"})});
     assert.equal(duplicateCredit.status,409);
   } finally {
