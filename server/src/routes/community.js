@@ -243,6 +243,8 @@ router.get("/brands/campaigns",(req,res,next)=>{try{
  if(maxRaw){where.push("c.budget_minor<=?");args.push(Number(maxRaw));}
  const clause=where.join(" AND ");
  const total=db.prepare("SELECT COUNT(*) AS total FROM brand_campaigns c WHERE "+clause).get(...args).total;
+ if(minRaw&&maxRaw&&Number(minRaw)>Number(maxRaw))return res.status(422).json({success:false,message:"Minimum budget cannot exceed maximum budget"});
+ if((minRaw&&Number(minRaw)>100000000000)||(maxRaw&&Number(maxRaw)>100000000000))return res.status(422).json({success:false,message:"Budget filter is too large"});
  const campaigns=db.prepare("SELECT c.id,c.brand_user_id AS brandUserId,c.title,c.description,c.budget_minor AS budgetMinor,c.currency,c.status,c.created_at AS createdAt,COALESCE(cp.display_name,u.name) AS brandName,(SELECT COUNT(*) FROM brand_applications a WHERE a.campaign_id=c.id) AS applicationCount,EXISTS(SELECT 1 FROM brand_applications mine WHERE mine.campaign_id=c.id AND mine.creator_id=?) AS hasApplied FROM brand_campaigns c JOIN users u ON u.id=c.brand_user_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE "+clause+" ORDER BY CASE WHEN c.status='open' THEN 0 ELSE 1 END,c.id DESC LIMIT ? OFFSET ?").all(req.user.id,...args,p.limit,p.offset);
  res.json({success:true,campaigns,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)},filters:{q,currency,minBudget:minRaw,maxBudget:maxRaw}});
 }catch(e){next(e);}});
@@ -260,6 +262,8 @@ router.patch("/brands/campaigns/:id/status",(req,res,next)=>{try{
  if(!current)return res.status(404).json({success:false,message:"Campaign not found"});
  if(current.status==="closed")return res.status(409).json({success:false,message:"Closed campaigns cannot be reopened"});
  if(current.status===status)return res.json({success:true,status,unchanged:true});
+ const allowedTransitions={draft:["open"],open:["paused","closed"],paused:["open","closed"]};
+ if(!allowedTransitions[current.status]?.includes(status))return res.status(409).json({success:false,message:"Invalid campaign status transition"});
  const r=db.prepare("UPDATE brand_campaigns SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND brand_user_id=? AND status<>'closed'").run(status,id,req.user.id);
  if(!r.changes)return res.status(409).json({success:false,message:"Campaign status changed; refresh and try again"});
  db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"brand.campaign.status",JSON.stringify({campaignId:id,from:current.status,to:status}));
@@ -292,7 +296,7 @@ router.get("/brands/applications",(req,res,next)=>{try{
  if(status){where.push("a.status=?");args.push(status);}
  const clause=where.join(" AND ");
  const total=db.prepare("SELECT COUNT(*) AS total FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id WHERE "+clause).get(...args).total;
- const applications=db.prepare("SELECT a.id,a.campaign_id AS campaignId,a.creator_id AS creatorId,a.proposal,a.status,a.created_at AS createdAt,a.updated_at AS updatedAt,c.title,c.brand_user_id AS brandUserId,COALESCE(cp.display_name,u.name) AS creatorName,u.email AS creatorEmail FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id JOIN users u ON u.id=a.creator_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE "+clause+" ORDER BY a.id DESC LIMIT ? OFFSET ?").all(...args,p.limit,p.offset);
+ const applications=db.prepare("SELECT a.id,a.campaign_id AS campaignId,a.creator_id AS creatorId,a.proposal,a.status,a.created_at AS createdAt,a.updated_at AS updatedAt,c.title,c.brand_user_id AS brandUserId,COALESCE(cp.display_name,u.name) AS creatorName FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id JOIN users u ON u.id=a.creator_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE "+clause+" ORDER BY a.id DESC LIMIT ? OFFSET ?").all(...args,p.limit,p.offset);
  res.json({success:true,applications,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)}});
 }catch(e){next(e);}});
 router.patch("/brands/applications/:id",(req,res,next)=>{try{
