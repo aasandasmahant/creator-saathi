@@ -216,4 +216,3 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(user_id,category)
 );
-CREATE INDEX IF NOT EXISTS idx_notifications_inbox ON notifications(user_id,archived_at,read_at,id);
