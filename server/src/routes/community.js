@@ -113,7 +113,7 @@ router.post("/messages/:id/report",(req,res,next)=>{try{
  }catch(e){next(e);}});
 router.get("/messages/search",(req,res,next)=>{try{
  const q=typeof req.query.q==="string"?req.query.q.trim():"";if(q.length<2||q.length>100)return res.status(422).json({success:false,message:"Search query must be 2–100 characters"});
- const term="%"+q.replace(/[\\%_]/g,"\\router.post("/messages/conversations/:id/typing"")+"%";
+ const term="%"+q+"%";
  const rows=db.prepare("SELECT m.id,m.conversation_id AS conversationId,m.sender_id AS senderId,m.body,m.created_at AS createdAt FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=? WHERE m.body LIKE ? ESCAPE '\\' AND NOT EXISTS (SELECT 1 FROM conversation_members x JOIN conversation_blocks b ON ((b.blocker_id=x.user_id AND b.blocked_id=cm.user_id) OR (b.blocker_id=cm.user_id AND b.blocked_id=x.user_id)) WHERE x.conversation_id=m.conversation_id AND x.user_id<>cm.user_id) ORDER BY m.id DESC LIMIT 50").all(req.user.id,term);
  res.json({success:true,messages:rows});
  }catch(e){next(e);}});
