@@ -14,3 +14,5 @@
 
 ## Delivery boundaries
 Only in-app notification delivery is active. Email and push fields are reserved but no email, SMS, or push provider is connected. No external delivery is claimed.
+
+Migration note: the archive index is created only after the backward-compatible `archived_at` column migration, so existing SQLite databases can start safely.
