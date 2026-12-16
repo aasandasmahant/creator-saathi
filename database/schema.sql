@@ -178,3 +178,30 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_
 CREATE INDEX IF NOT EXISTS idx_brand_campaign_status ON brand_campaigns(status,created_at);
 CREATE INDEX IF NOT EXISTS idx_earnings_creator_status ON earnings_ledger(creator_id,status);
 CREATE INDEX IF NOT EXISTS idx_withdrawals_creator ON withdrawal_requests(creator_id,created_at);
+
+-- Step 13 security extensions: canonical pair uniqueness, blocking and abuse reports.
+CREATE TABLE IF NOT EXISTS direct_conversation_pairs (
+ user_low_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ user_high_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ conversation_id INTEGER NOT NULL UNIQUE REFERENCES conversations(id) ON DELETE CASCADE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(user_low_id,user_high_id),
+ CHECK(user_low_id < user_high_id)
+);
+CREATE TABLE IF NOT EXISTS conversation_blocks (
+ blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(blocker_id,blocked_id),
+ CHECK(blocker_id <> blocked_id)
+);
+CREATE TABLE IF NOT EXISTS message_reports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+ reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ reason TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','reviewed','dismissed','actioned')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(message_id,reporter_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_reports_status ON message_reports(status,created_at);
