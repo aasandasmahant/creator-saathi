@@ -98,3 +98,83 @@ CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
 CREATE INDEX IF NOT EXISTS idx_creator_profiles_name ON creator_profiles(display_name);
 CREATE INDEX IF NOT EXISTS idx_collab_receiver_status ON collaboration_requests(receiver_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_collab_sender_status ON collaboration_requests(sender_id, status, created_at);
+
+
+-- Steps 12–16: community, messaging, notifications, brand deals and creator finance.
+CREATE TABLE IF NOT EXISTS conversations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS conversation_members (
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ joined_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(conversation_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS messages (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 5000),
+ read_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS notifications (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+ type TEXT NOT NULL,
+ entity_type TEXT,
+ entity_id INTEGER,
+ message TEXT NOT NULL,
+ read_at TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS brand_campaigns (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ brand_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title TEXT NOT NULL,
+ description TEXT NOT NULL,
+ budget_minor INTEGER NOT NULL CHECK(budget_minor >= 0),
+ currency TEXT NOT NULL DEFAULT 'INR',
+ status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','open','paused','closed')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS brand_applications (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ campaign_id INTEGER NOT NULL REFERENCES brand_campaigns(id) ON DELETE CASCADE,
+ creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ proposal TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected','withdrawn')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(campaign_id,creator_id)
+);
+CREATE TABLE IF NOT EXISTS earnings_ledger (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ source_type TEXT NOT NULL,
+ source_id INTEGER NOT NULL,
+ amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),
+ currency TEXT NOT NULL DEFAULT 'INR',
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','available','paid','reversed')),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(source_type,source_id,creator_id)
+);
+CREATE TABLE IF NOT EXISTS withdrawal_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),
+ currency TEXT NOT NULL DEFAULT 'INR',
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','paid')),
+ admin_note TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id,id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_at,id);
+CREATE INDEX IF NOT EXISTS idx_brand_campaign_status ON brand_campaigns(status,created_at);
+CREATE INDEX IF NOT EXISTS idx_earnings_creator_status ON earnings_ledger(creator_id,status);
+CREATE INDEX IF NOT EXISTS idx_withdrawals_creator ON withdrawal_requests(creator_id,created_at);
