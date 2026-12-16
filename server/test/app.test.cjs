@@ -58,7 +58,7 @@ test("GET /api/database/status reports every required application table", async 
   assert.equal(response.status, 200);
   assert.equal(body.success, true);
   assert.equal(body.database.status, "healthy");
-  assert.equal(body.database.requiredTablesCount, 17);
+  assert.equal(body.database.requiredTablesCount, 20);
   assert.deepEqual(body.database.missingTables, []);
 });
 
@@ -425,6 +425,31 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
   assert.equal(history.status,200);
   assert.equal((await history.json()).messages[0].body,"Hello from Creator Saathi.");
 
+
+  const outsiderToken = await register("Chat Outsider");
+  const outsiderHistory = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(outsiderToken)});
+  assert.equal(outsiderHistory.status,404);
+  const typing = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}/typing`,{method:"POST",headers:headers(accessToken)});
+  assert.equal(typing.status,200);
+  const typingState = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}/typing`,{headers:headers(otherToken)});
+  assert.equal((await typingState.json()).typing,true);
+  const editDenied = await fetch(`${baseUrl}/api/messages/${(await (await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(otherToken)})).json()).messages[0].id}`,{method:"PATCH",headers:headers(otherToken),body:JSON.stringify({body:"Hijack attempt"})});
+  assert.equal(editDenied.status,403);
+  const edited = await fetch(`${baseUrl}/api/messages/${(await (await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(accessToken)})).json()).messages[0].id}`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({body:"Edited secure message"})});
+  assert.equal(edited.status,200);
+  const editedId = (await edited.json()).message.id;
+  const report = await fetch(`${baseUrl}/api/messages/${editedId}/report`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({reason:"Test report"})});
+  assert.equal(report.status,201);
+  const duplicateReport = await fetch(`${baseUrl}/api/messages/${editedId}/report`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({reason:"Duplicate report"})});
+  assert.equal(duplicateReport.status,409);
+  const blocked = await fetch(`${baseUrl}/api/messages/users/${me.id}/block`,{method:"POST",headers:headers(otherToken)});
+  assert.equal(blocked.status,201);
+  const blockedSend = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({body:"This must be blocked"})});
+  assert.equal(blockedSend.status,403);
+  const unblocked = await fetch(`${baseUrl}/api/messages/users/${me.id}/block`,{method:"DELETE",headers:headers(otherToken)});
+  assert.equal(unblocked.status,200);
+  const deleted = await fetch(`${baseUrl}/api/messages/${editedId}`,{method:"DELETE",headers:headers(accessToken)});
+  assert.equal(deleted.status,200);
   const notices = await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)});
   const noticeBody = await notices.json();
   assert.equal(notices.status,200);
