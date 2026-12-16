@@ -389,3 +389,72 @@ test("Step 11 creator search returns public profiles and treats SQL syntax as te
   const injection=await fetch(`${baseUrl}/api/discover/search?q=${encodeURIComponent("' OR 1=1 --")}`,{headers:{Authorization:`Bearer ${accessToken}`}});
   assert.equal(injection.status,200);assert.equal((await injection.json()).posts.length,0);
 });
+
+
+test("Steps 12–16 community, messaging, notifications, brand deals and finance APIs enforce ownership", async () => {
+  const headers = token => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
+  const register = async name => {
+    const r = await fetch(`${baseUrl}/api/auth/register`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(r.status,201); return (await r.json()).accessToken;
+  };
+  const otherToken = await register("Community Recipient");
+  const me = db.prepare("SELECT id FROM users WHERE email=?").get(testEmail);
+  const otherResponse = await fetch(`${baseUrl}/api/auth/me`,{headers:headers(otherToken)});
+  const otherId = (await otherResponse.json()).user.id;
+
+  const followed = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{method:"POST",headers:headers(accessToken)});
+  assert.equal(followed.status,201);
+  const following = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{headers:headers(accessToken)});
+  assert.equal((await following.json()).following,true);
+
+  const post = db.prepare("SELECT id FROM posts WHERE user_id=? AND status='published' ORDER BY id DESC LIMIT 1").get(me.id);
+  const comment = await fetch(`${baseUrl}/api/community/posts/${post.id}/comments`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({content:"Useful creator post."})});
+  assert.equal(comment.status,201);
+  const commentId = (await comment.json()).comment.id;
+  const forbiddenDelete = await fetch(`${baseUrl}/api/community/comments/${commentId}`,{method:"DELETE",headers:headers(accessToken)});
+  assert.equal(forbiddenDelete.status,404);
+
+  const createdConversation = await fetch(`${baseUrl}/api/messages/conversations`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({userId:otherId})});
+  assert.equal(createdConversation.status,201);
+  const conversationId = (await createdConversation.json()).conversationId;
+  const sent = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({body:"Hello from Creator Saathi."})});
+  assert.equal(sent.status,201);
+  const denied = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(accessToken.replace(/.$/,"x"))});
+  assert.equal(denied.status,401);
+  const history = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(otherToken)});
+  assert.equal(history.status,200);
+  assert.equal((await history.json()).messages[0].body,"Hello from Creator Saathi.");
+
+  const notices = await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)});
+  const noticeBody = await notices.json();
+  assert.equal(notices.status,200);
+  assert.ok(noticeBody.notifications.some(n=>n.type==="follow"));
+  assert.ok(noticeBody.notifications.some(n=>n.type==="message"));
+
+  const campaign = await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({title:"Creator product launch",description:"A campaign for eligible creators to review a product.",budgetMinor:500000,currency:"INR"})});
+  assert.equal(campaign.status,201);
+  const campaignId = (await campaign.json()).campaignId;
+  const opened = await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({status:"open"})});
+  assert.equal(opened.status,200);
+  const application = await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({proposal:"I can create a product demonstration and publish a review."})});
+  assert.equal(application.status,201);
+  const applicationId = (await application.json()).applicationId;
+  const decision = await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(decision.status,200);
+
+  db.prepare("UPDATE users SET role='owner_admin' WHERE id=?").run(me.id);
+  try {
+    const credit = await fetch(`${baseUrl}/api/admin/finance/earnings`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({creatorId:otherId,sourceType:"verified_campaign",sourceId:campaignId,amountMinor:1000,currency:"INR"})});
+    assert.equal(credit.status,201);
+    const earnings = await fetch(`${baseUrl}/api/creator/earnings`,{headers:headers(otherToken)});
+    assert.equal((await earnings.json()).totals[0].availableMinor,1000);
+    const withdrawal = await fetch(`${baseUrl}/api/creator/withdrawals`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({amountMinor:500,currency:"INR"})});
+    assert.equal(withdrawal.status,201);
+    const overdraw = await fetch(`${baseUrl}/api/creator/withdrawals`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({amountMinor:600,currency:"INR"})});
+    assert.equal(overdraw.status,409);
+    const duplicateCredit = await fetch(`${baseUrl}/api/admin/finance/earnings`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({creatorId:otherId,sourceType:"verified_campaign",sourceId:campaignId,amountMinor:1000,currency:"INR"})});
+    assert.equal(duplicateCredit.status,409);
+  } finally {
+    db.prepare("UPDATE users SET role='user' WHERE id=?").run(me.id);
+  }
+});
