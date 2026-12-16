@@ -20,6 +20,22 @@ db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA busy_timeout = 5000');
 db.exec(fs.readFileSync(schemaPath, 'utf8'));
 
+// Step 14 backward-compatible notification archive migration.
+const notificationColumns = db.prepare('PRAGMA table_info(notifications)').all();
+if (!notificationColumns.some(column => column.name === 'archived_at')) {
+  db.exec('ALTER TABLE notifications ADD COLUMN archived_at TEXT');
+}
+db.exec(`CREATE TABLE IF NOT EXISTS notification_preferences (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category TEXT NOT NULL CHECK(category IN ('follow','comment','message','brand_application','system')),
+  in_app_enabled INTEGER NOT NULL DEFAULT 1 CHECK(in_app_enabled IN (0,1)),
+  email_enabled INTEGER NOT NULL DEFAULT 0 CHECK(email_enabled IN (0,1)),
+  push_enabled INTEGER NOT NULL DEFAULT 0 CHECK(push_enabled IN (0,1)),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(user_id,category)
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_notifications_inbox ON notifications(user_id,archived_at,read_at,id)');
+
 // Backward-compatible migration for databases created before creator profile updates.
 const creatorProfileColumns = db.prepare('PRAGMA table_info(creator_profiles)').all();
 if (!creatorProfileColumns.some(column => column.name === 'updated_at')) {

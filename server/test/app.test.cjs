@@ -58,7 +58,7 @@ test("GET /api/database/status reports every required application table", async 
   assert.equal(response.status, 200);
   assert.equal(body.success, true);
   assert.equal(body.database.status, "healthy");
-  assert.equal(body.database.requiredTablesCount, 9);
+  assert.equal(body.database.requiredTablesCount, 21);
   assert.deepEqual(body.database.missingTables, []);
 });
 
@@ -388,4 +388,201 @@ test("Step 11 creator search returns public profiles and treats SQL syntax as te
   const body=await search.json();assert.equal(search.status,200);assert.ok(body.creators.some(c=>c.displayName==="Searchable Creator Studio"));assert.equal(body.posts.length,0);assert.equal("email" in body.creators[0],false);
   const injection=await fetch(`${baseUrl}/api/discover/search?q=${encodeURIComponent("' OR 1=1 --")}`,{headers:{Authorization:`Bearer ${accessToken}`}});
   assert.equal(injection.status,200);assert.equal((await injection.json()).posts.length,0);
+});
+
+
+test("Steps 12–16 community, messaging, notifications, brand deals and finance APIs enforce ownership", async () => {
+  const headers = token => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
+  const register = async name => {
+    const r = await fetch(`${baseUrl}/api/auth/register`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(r.status,201); return (await r.json()).accessToken;
+  };
+  const otherToken = await register("Community Recipient");
+  const me = db.prepare("SELECT id FROM users WHERE email=?").get(testEmail);
+  const otherResponse = await fetch(`${baseUrl}/api/auth/me`,{headers:headers(otherToken)});
+  const otherId = (await otherResponse.json()).user.id;
+
+  const followed = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{method:"POST",headers:headers(accessToken)});
+  assert.equal(followed.status,201);
+  const following = await fetch(`${baseUrl}/api/community/follow/${otherId}`,{headers:headers(accessToken)});
+  assert.equal(Boolean((await following.json()).following),true);
+
+  const post = db.prepare("SELECT id FROM posts WHERE user_id=? AND status='published' ORDER BY id DESC LIMIT 1").get(me.id);
+  const comment = await fetch(`${baseUrl}/api/community/posts/${post.id}/comments`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({content:"Useful creator post."})});
+  assert.equal(comment.status,201);
+  const commentId = (await comment.json()).comment.id;
+  const forbiddenDelete = await fetch(`${baseUrl}/api/community/comments/${commentId}`,{method:"DELETE",headers:headers(accessToken)});
+  assert.equal(forbiddenDelete.status,404);
+
+  const createdConversation = await fetch(`${baseUrl}/api/messages/conversations`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({userId:otherId})});
+  assert.equal(createdConversation.status,201);
+  const conversationId = (await createdConversation.json()).conversationId;
+  const sent = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({body:"Hello from Creator Saathi."})});
+  assert.equal(sent.status,201);
+  const denied = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(accessToken.replace(/.$/,"x"))});
+  assert.equal(denied.status,401);
+  const history = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(otherToken)});
+  assert.equal(history.status,200);
+  assert.equal((await history.json()).messages[0].body,"Hello from Creator Saathi.");
+
+
+  const outsiderToken = await register("Chat Outsider");
+  const outsiderHistory = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(outsiderToken)});
+  assert.equal(outsiderHistory.status,404);
+  const typing = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}/typing`,{method:"POST",headers:headers(accessToken)});
+  assert.equal(typing.status,200);
+  const typingState = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}/typing`,{headers:headers(otherToken)});
+  assert.equal((await typingState.json()).typing,true);
+  const editDenied = await fetch(`${baseUrl}/api/messages/${(await (await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(otherToken)})).json()).messages[0].id}`,{method:"PATCH",headers:headers(otherToken),body:JSON.stringify({body:"Hijack attempt"})});
+  assert.equal(editDenied.status,403);
+  const edited = await fetch(`${baseUrl}/api/messages/${(await (await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{headers:headers(accessToken)})).json()).messages[0].id}`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({body:"Edited secure message"})});
+  assert.equal(edited.status,200);
+  const editedId = (await edited.json()).message.id;
+  const report = await fetch(`${baseUrl}/api/messages/${editedId}/report`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({reason:"Test report"})});
+  assert.equal(report.status,201);
+  const duplicateReport = await fetch(`${baseUrl}/api/messages/${editedId}/report`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({reason:"Duplicate report"})});
+  assert.equal(duplicateReport.status,409);
+  const searchMessages = await fetch(`${baseUrl}/api/messages/search?q=Edited`,{headers:headers(accessToken)});
+  assert.equal(searchMessages.status,200);
+  assert.ok((await searchMessages.json()).messages.some(m=>m.id===editedId));
+  const outsiderSearch = await fetch(`${baseUrl}/api/messages/search?q=Edited`,{headers:headers(outsiderToken)});
+  assert.equal((await outsiderSearch.json()).messages.length,0);
+  const adminReportsDenied = await fetch(`${baseUrl}/api/admin/chat/reports`,{headers:headers(otherToken)});
+  assert.equal(adminReportsDenied.status,403);
+  const blocked = await fetch(`${baseUrl}/api/messages/users/${me.id}/block`,{method:"POST",headers:headers(otherToken)});
+  assert.equal(blocked.status,201);
+  const blockedSend = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({body:"This must be blocked"})});
+  assert.equal(blockedSend.status,403);
+  const unblocked = await fetch(`${baseUrl}/api/messages/users/${me.id}/block`,{method:"DELETE",headers:headers(otherToken)});
+  assert.equal(unblocked.status,200);
+  const deleted = await fetch(`${baseUrl}/api/messages/${editedId}`,{method:"DELETE",headers:headers(accessToken)});
+  assert.equal(deleted.status,200);
+  const notices = await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)});
+  const unreadCount = await fetch(`${baseUrl}/api/notifications/unread-count`,{headers:headers(otherToken)});
+  assert.ok((await unreadCount.json()).unreadCount>=2);
+  const preferenceUpdate = await fetch(`${baseUrl}/api/notifications/preferences`,{method:"PUT",headers:headers(accessToken),body:JSON.stringify({preferences:[{category:"follow",inAppEnabled:false}]})});
+  assert.equal(preferenceUpdate.status,200);
+  const followAgain = await fetch(`${baseUrl}/api/community/follow/${me.id}`,{method:"POST",headers:headers(otherToken)});
+  assert.equal(followAgain.status,201);
+  const prefRead = await fetch(`${baseUrl}/api/notifications/preferences`,{headers:headers(accessToken)});
+  assert.equal((await prefRead.json()).preferences.find(x=>x.category==="follow").inAppEnabled,0);
+  const noFollowNotice = await fetch(`${baseUrl}/api/notifications`,{headers:headers(accessToken)});
+  assert.equal((await noFollowNotice.json()).notifications.some(n=>n.type==="follow"),false);
+  const bulkRead = await fetch(`${baseUrl}/api/notifications/bulk`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({action:"read",ids:[...(await (await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)})).json()).notifications.map(n=>n.id)]})});
+  assert.equal(bulkRead.status,200);
+  const archivedTarget = (await (await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)})).json()).notifications[0];
+  const archiveOne = await fetch(`${baseUrl}/api/notifications/${archivedTarget.id}/archive`,{method:"PATCH",headers:headers(otherToken)});
+  assert.equal(archiveOne.status,200);
+  const archivedList = await fetch(`${baseUrl}/api/notifications?archived=true`,{headers:headers(otherToken)});
+  assert.ok((await archivedList.json()).notifications.some(n=>n.id===archivedTarget.id));
+  const foreignDelete = await fetch(`${baseUrl}/api/notifications/${archivedTarget.id}`,{method:"DELETE",headers:headers(accessToken)});
+  assert.equal(foreignDelete.status,404);
+  const invalidBulk = await fetch(`${baseUrl}/api/notifications/bulk`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({action:"delete",ids:Array(101).fill(1)})});
+  assert.equal(invalidBulk.status,422);
+  const noticeBody = await notices.json();
+  assert.equal(notices.status,200);
+  assert.ok(noticeBody.notifications.some(n=>n.type==="follow"));
+  assert.ok(noticeBody.notifications.some(n=>n.type==="message"));
+
+  const campaign = await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({title:"Creator product launch",description:"A campaign for eligible creators to review a product.",budgetMinor:500000,currency:"INR"})});
+  assert.equal(campaign.status,201);
+  const campaignId = (await campaign.json()).campaignId;
+  const opened = await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({status:"open"})});
+  assert.equal(opened.status,200);
+  const application = await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({proposal:"I can create a product demonstration and publish a review."})});
+  assert.equal(application.status,201);
+  const applicationId = (await application.json()).applicationId;
+  const decision = await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(accessToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(decision.status,200);
+
+  db.prepare("UPDATE users SET role='owner_admin' WHERE id=?").run(me.id);
+  try {
+    const credit = await fetch(`${baseUrl}/api/admin/finance/earnings`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({creatorId:otherId,sourceType:"verified_campaign",sourceId:campaignId,amountMinor:1000,currency:"INR"})});
+    assert.equal(credit.status,201);
+    const earnings = await fetch(`${baseUrl}/api/creator/earnings`,{headers:headers(otherToken)});
+    assert.equal((await earnings.json()).totals[0].availableMinor,1000);
+    const withdrawal = await fetch(`${baseUrl}/api/creator/withdrawals`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({amountMinor:500,currency:"INR"})});
+    assert.equal(withdrawal.status,201);
+    const overdraw = await fetch(`${baseUrl}/api/creator/withdrawals`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({amountMinor:600,currency:"INR"})});
+    assert.equal(overdraw.status,409);
+    const duplicateCredit = await fetch(`${baseUrl}/api/admin/finance/earnings`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({creatorId:otherId,sourceType:"verified_campaign",sourceId:campaignId,amountMinor:1000,currency:"INR"})});
+    assert.equal(duplicateCredit.status,409);
+  } finally {
+    db.prepare("UPDATE users SET role='user' WHERE id=?").run(me.id);
+  }
+});
+
+
+test("Step 15 brand marketplace enforces discovery, ownership and application lifecycle", async () => {
+  const headers = token => ({Authorization:`Bearer ${token}`,"Content-Type":"application/json"});
+  const register = async name => {
+    const response=await fetch(`${baseUrl}/api/auth/register`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(response.status,201);return (await response.json()).accessToken;
+  };
+  const brandToken=await register("Step Fifteen Brand");
+  const creatorToken=await register("Step Fifteen Creator");
+  const outsiderToken=await register("Step Fifteen Outsider");
+  const create=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Verified creator launch",description:"Create a product demonstration for our new launch.",budgetMinor:250000,currency:"INR"})});
+  assert.equal(create.status,201);
+  const campaignId=(await create.json()).campaignId;
+  const hidden=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}`,{headers:headers(outsiderToken)});
+  assert.equal(hidden.status,404);
+  const opened=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(opened.status,200);
+  const found=await fetch(`${baseUrl}/api/brands/campaigns?q=Verified&currency=INR`,{headers:headers(creatorToken)});
+  const foundBody=await found.json();assert.equal(found.status,200);assert.ok(foundBody.campaigns.some(x=>x.id===campaignId));
+  const apply=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"I can deliver a creator-led product demo and report measurable engagement."})});
+  assert.equal(apply.status,201);
+  const applicationId=(await apply.json()).applicationId;
+  const duplicate=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"A second proposal for the same campaign."})});
+  assert.equal(duplicate.status,409);
+  const received=await fetch(`${baseUrl}/api/brands/applications?status=pending`,{headers:headers(brandToken)});
+  assert.ok((await received.json()).applications.some(x=>x.id===applicationId));
+  const forbidden=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(outsiderToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(forbidden.status,403);
+  const withdraw=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(creatorToken),body:JSON.stringify({status:"withdrawn"})});
+  assert.equal(withdraw.status,200);
+  const staleDecision=await fetch(`${baseUrl}/api/brands/applications/${applicationId}`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"accepted"})});
+  assert.equal(staleDecision.status,409);
+  const close=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"closed"})});
+  assert.equal(close.status,200);
+  const reopen=await fetch(`${baseUrl}/api/brands/campaigns/${campaignId}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(reopen.status,409);
+  const ownDraft=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Draft campaign",description:"A draft that can be deleted before publishing.",budgetMinor:0,currency:"INR"})});
+  const draftId=(await ownDraft.json()).campaignId;
+  const deleted=await fetch(`${baseUrl}/api/brands/campaigns/${draftId}`,{method:"DELETE",headers:headers(brandToken)});
+  assert.equal(deleted.status,200);
+  const audit=db.prepare("SELECT COUNT(*) AS total FROM admin_audit_logs WHERE action LIKE 'brand.%'").get().total;
+  assert.ok(audit>=4);
+});
+
+
+test("Step 15 security: private applicant contact data is never disclosed and campaign transitions are constrained", async () => {
+  const headers = token => ({Authorization:`Bearer ${token}`,"Content-Type":"application/json"});
+  const register = async name => {
+    const response=await fetch(`${baseUrl}/api/auth/register`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(response.status,201);return (await response.json()).accessToken;
+  };
+  const brandToken=await register("Privacy Brand");
+  const creatorToken=await register("Privacy Creator");
+  const outsiderToken=await register("Privacy Outsider");
+  const draft=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Privacy test campaign",description:"A campaign used to verify applicant privacy and state transitions.",budgetMinor:10000,currency:"INR"})});
+  assert.equal(draft.status,201);const id=(await draft.json()).campaignId;
+  const invalidTransition=await fetch(`${baseUrl}/api/brands/campaigns/${id}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"paused"})});
+  assert.equal(invalidTransition.status,409);
+  const invalidRange=await fetch(`${baseUrl}/api/brands/campaigns?minBudget=20000&maxBudget=10000`,{headers:headers(brandToken)});
+  assert.equal(invalidRange.status,422);
+  const publish=await fetch(`${baseUrl}/api/brands/campaigns/${id}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(publish.status,200);
+  const apply=await fetch(`${baseUrl}/api/brands/campaigns/${id}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"I will produce the deliverables and share the campaign performance report."})});
+  assert.equal(apply.status,201);
+  const ownerInbox=await fetch(`${baseUrl}/api/brands/applications`,{headers:headers(brandToken)});
+  const inboxBody=await ownerInbox.json();assert.equal(ownerInbox.status,200);
+  assert.ok(inboxBody.applications.length>0);
+  assert.equal("creatorEmail" in inboxBody.applications[0],false);
+  assert.equal("email" in inboxBody.applications[0],false);
+  const outsiderInbox=await fetch(`${baseUrl}/api/brands/applications`,{headers:headers(outsiderToken)});
+  assert.equal((await outsiderInbox.json()).applications.length,0);
+  const unauthenticated=await fetch(`${baseUrl}/api/brands/campaigns`);
+  assert.equal(unauthenticated.status,401);
 });
