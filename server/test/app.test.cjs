@@ -442,6 +442,13 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
   assert.equal(report.status,201);
   const duplicateReport = await fetch(`${baseUrl}/api/messages/${editedId}/report`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({reason:"Duplicate report"})});
   assert.equal(duplicateReport.status,409);
+  const searchMessages = await fetch(`${baseUrl}/api/messages/search?q=Edited`,{headers:headers(accessToken)});
+  assert.equal(searchMessages.status,200);
+  assert.ok((await searchMessages.json()).messages.some(m=>m.id===editedId));
+  const outsiderSearch = await fetch(`${baseUrl}/api/messages/search?q=Edited`,{headers:headers(outsiderToken)});
+  assert.equal((await outsiderSearch.json()).messages.length,0);
+  const adminReportsDenied = await fetch(`${baseUrl}/api/admin/chat/reports`,{headers:headers(otherToken)});
+  assert.equal(adminReportsDenied.status,403);
   const blocked = await fetch(`${baseUrl}/api/messages/users/${me.id}/block`,{method:"POST",headers:headers(otherToken)});
   assert.equal(blocked.status,201);
   const blockedSend = await fetch(`${baseUrl}/api/messages/conversations/${conversationId}`,{method:"POST",headers:headers(accessToken),body:JSON.stringify({body:"This must be blocked"})});
