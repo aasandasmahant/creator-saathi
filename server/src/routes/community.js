@@ -213,13 +213,102 @@ router.post("/notifications/bulk",(req,res,next)=>{try{
  }catch(e){next(e);}});
 
 // STEP 15 — Brand campaign marketplace and creator applications.
-router.post("/brands/campaigns",(req,res,next)=>{try{const title=typeof req.body?.title==="string"?req.body.title.trim():"",description=typeof req.body?.description==="string"?req.body.description.trim():"",budget=Number(req.body?.budgetMinor);if(title.length<3||title.length>120||description.length<10||description.length>5000||!Number.isSafeInteger(budget)||budget<0||budget>100000000000)return res.status(422).json({success:false,message:"Provide a valid title, description and budgetMinor amount"});const currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";const r=db.prepare("INSERT INTO brand_campaigns(brand_user_id,title,description,budget_minor,currency,status) VALUES(?,?,?,?,?,'draft')").run(req.user.id,title,description,budget,currency);res.status(201).json({success:true,campaignId:Number(r.lastInsertRowid),status:"draft"});}catch(e){next(e);}});
-router.get("/brands/campaigns",(req,res,next)=>{try{const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});const rows=db.prepare("SELECT id,brand_user_id AS brandUserId,title,description,budget_minor AS budgetMinor,currency,status,created_at AS createdAt FROM brand_campaigns WHERE status='open' OR brand_user_id=? ORDER BY id DESC LIMIT ? OFFSET ?").all(req.user.id,p.limit,p.offset);res.json({success:true,campaigns:rows,pagination:{page:p.page,limit:p.limit}});}catch(e){next(e);}});
-router.patch("/brands/campaigns/:id/status",(req,res,next)=>{try{const status=req.body?.status;if(!["open","paused","closed"].includes(status))return res.status(422).json({success:false,message:"Invalid campaign status"});const r=db.prepare("UPDATE brand_campaigns SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND brand_user_id=? AND status<>'closed'").run(status,Number(req.params.id),req.user.id);if(!r.changes)return res.status(404).json({success:false,message:"Campaign not found or not editable"});res.json({success:true,status});}catch(e){next(e);}});
-router.post("/brands/campaigns/:id/applications",(req,res,next)=>{try{const id=Number(req.params.id),proposal=typeof req.body?.proposal==="string"?req.body.proposal.trim():"";if(proposal.length<10||proposal.length>3000)return res.status(422).json({success:false,message:"Proposal must be 10–3000 characters"});const campaign=db.prepare("SELECT id,brand_user_id FROM brand_campaigns WHERE id=? AND status='open'").get(id);if(!campaign)return res.status(404).json({success:false,message:"Open campaign not found"});if(campaign.brand_user_id===req.user.id)return res.status(403).json({success:false,message:"You cannot apply to your own campaign"});const r=db.prepare("INSERT OR IGNORE INTO brand_applications(campaign_id,creator_id,proposal) VALUES(?,?,?)").run(id,req.user.id,proposal);if(!r.changes)return res.status(409).json({success:false,message:"You have already applied"});notify(campaign.brand_user_id,req.user.id,"brand_application","campaign",campaign.id,"A creator applied to your brand campaign.");res.status(201).json({success:true,applicationId:Number(r.lastInsertRowid)});}catch(e){if(String(e.code||"").startsWith("SQLITE_CONSTRAINT"))return res.status(409).json({success:false,message:"You have already applied"});next(e);}});
-router.get("/brands/applications",(req,res,next)=>{try{const rows=db.prepare("SELECT a.id,a.campaign_id AS campaignId,a.creator_id AS creatorId,a.proposal,a.status,a.created_at AS createdAt,c.title,c.brand_user_id AS brandUserId FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id WHERE a.creator_id=? OR c.brand_user_id=? ORDER BY a.id DESC LIMIT 100").all(req.user.id,req.user.id);res.json({success:true,applications:rows});}catch(e){next(e);}});
-router.patch("/brands/applications/:id",(req,res,next)=>{try{const status=req.body?.status;if(!["accepted","rejected","withdrawn"].includes(status))return res.status(422).json({success:false,message:"Invalid application status"});const own=db.prepare("SELECT a.id,a.creator_id,c.brand_user_id FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id WHERE a.id=?").get(Number(req.params.id));if(!own)return res.status(404).json({success:false,message:"Application not found"});const allowed=status==="withdrawn"?own.creator_id===req.user.id:own.brand_user_id===req.user.id;if(!allowed)return res.status(403).json({success:false,message:"Not permitted"});db.prepare("UPDATE brand_applications SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(status,own.id);if(status!=="withdrawn"&&own.creator_id!==req.user.id)notify(own.creator_id,req.user.id,"brand_application","application",own.id,"Your brand campaign application was updated.");res.json({success:true,status});}catch(e){next(e);}});
-
+function campaignIdFrom(req,res) {
+ const id=Number(req.params.id);
+ if(!Number.isSafeInteger(id)||id<1){res.status(422).json({success:false,message:"Invalid campaign ID"});return null;}
+ return id;
+}
+router.post("/brands/campaigns",(req,res,next)=>{try{
+ const title=typeof req.body?.title==="string"?req.body.title.trim():"";
+ const description=typeof req.body?.description==="string"?req.body.description.trim():"";
+ const budget=Number(req.body?.budgetMinor);
+ if(title.length<3||title.length>120||description.length<10||description.length>5000||!Number.isSafeInteger(budget)||budget<0||budget>100000000000)return res.status(422).json({success:false,message:"Provide a valid title, description and budgetMinor amount"});
+ const currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";
+ const r=db.prepare("INSERT INTO brand_campaigns(brand_user_id,title,description,budget_minor,currency,status) VALUES(?,?,?,?,?,'draft')").run(req.user.id,title,description,budget,currency);
+ const id=Number(r.lastInsertRowid);
+ db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"brand.campaign.created",JSON.stringify({campaignId:id}));
+ res.status(201).json({success:true,campaignId:id,status:"draft"});
+}catch(e){next(e);}});
+router.get("/brands/campaigns",(req,res,next)=>{try{
+ const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});
+ const q=typeof req.query.q==="string"?req.query.q.trim().slice(0,100):"";
+ const currency=typeof req.query.currency==="string"?req.query.currency.toUpperCase():"";
+ const minRaw=req.query.minBudget===undefined?"":String(req.query.minBudget),maxRaw=req.query.maxBudget===undefined?"":String(req.query.maxBudget);
+ if(currency&&!/^[A-Z]{3}$/.test(currency))return res.status(422).json({success:false,message:"Invalid currency filter"});
+ if((minRaw&&!/^\d+$/.test(minRaw))||(maxRaw&&!/^\d+$/.test(maxRaw)))return res.status(422).json({success:false,message:"Budget filters must be non-negative minor-unit integers"});
+ const where=["(c.status='open' OR c.brand_user_id=?)"],args=[req.user.id];
+ if(q){where.push("(c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')");const term="%"+q.replace(/[\\%_]/g,"\\$&")+"%";args.push(term,term);}
+ if(currency){where.push("c.currency=?");args.push(currency);}
+ if(minRaw){where.push("c.budget_minor>=?");args.push(Number(minRaw));}
+ if(maxRaw){where.push("c.budget_minor<=?");args.push(Number(maxRaw));}
+ const clause=where.join(" AND ");
+ const total=db.prepare("SELECT COUNT(*) AS total FROM brand_campaigns c WHERE "+clause).get(...args).total;
+ const campaigns=db.prepare("SELECT c.id,c.brand_user_id AS brandUserId,c.title,c.description,c.budget_minor AS budgetMinor,c.currency,c.status,c.created_at AS createdAt,COALESCE(cp.display_name,u.name) AS brandName,(SELECT COUNT(*) FROM brand_applications a WHERE a.campaign_id=c.id) AS applicationCount,EXISTS(SELECT 1 FROM brand_applications mine WHERE mine.campaign_id=c.id AND mine.creator_id=?) AS hasApplied FROM brand_campaigns c JOIN users u ON u.id=c.brand_user_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE "+clause+" ORDER BY CASE WHEN c.status='open' THEN 0 ELSE 1 END,c.id DESC LIMIT ? OFFSET ?").all(req.user.id,...args,p.limit,p.offset);
+ res.json({success:true,campaigns,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)},filters:{q,currency,minBudget:minRaw,maxBudget:maxRaw}});
+}catch(e){next(e);}});
+router.get("/brands/campaigns/:id",(req,res,next)=>{try{
+ const id=campaignIdFrom(req,res);if(!id)return;
+ const campaign=db.prepare("SELECT c.id,c.brand_user_id AS brandUserId,c.title,c.description,c.budget_minor AS budgetMinor,c.currency,c.status,c.created_at AS createdAt,COALESCE(cp.display_name,u.name) AS brandName,(SELECT COUNT(*) FROM brand_applications a WHERE a.campaign_id=c.id) AS applicationCount FROM brand_campaigns c JOIN users u ON u.id=c.brand_user_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE c.id=? AND (c.status='open' OR c.brand_user_id=?)").get(id,req.user.id);
+ if(!campaign)return res.status(404).json({success:false,message:"Campaign not found"});
+ const mine=db.prepare("SELECT id,status,proposal,created_at AS createdAt FROM brand_applications WHERE campaign_id=? AND creator_id=?").get(id,req.user.id)||null;
+ res.json({success:true,campaign,myApplication:mine});
+}catch(e){next(e);}});
+router.patch("/brands/campaigns/:id/status",(req,res,next)=>{try{
+ const id=campaignIdFrom(req,res);if(!id)return;
+ const status=req.body?.status;if(!["open","paused","closed"].includes(status))return res.status(422).json({success:false,message:"Status must be open, paused or closed"});
+ const current=db.prepare("SELECT status FROM brand_campaigns WHERE id=? AND brand_user_id=?").get(id,req.user.id);
+ if(!current)return res.status(404).json({success:false,message:"Campaign not found"});
+ if(current.status==="closed")return res.status(409).json({success:false,message:"Closed campaigns cannot be reopened"});
+ if(current.status===status)return res.json({success:true,status,unchanged:true});
+ const r=db.prepare("UPDATE brand_campaigns SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND brand_user_id=? AND status<>'closed'").run(status,id,req.user.id);
+ if(!r.changes)return res.status(409).json({success:false,message:"Campaign status changed; refresh and try again"});
+ db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"brand.campaign.status",JSON.stringify({campaignId:id,from:current.status,to:status}));
+ res.json({success:true,status});
+}catch(e){next(e);}});
+router.delete("/brands/campaigns/:id",(req,res,next)=>{try{
+ const id=campaignIdFrom(req,res);if(!id)return;
+ const r=db.prepare("DELETE FROM brand_campaigns WHERE id=? AND brand_user_id=? AND status='draft'").run(id,req.user.id);
+ if(!r.changes)return res.status(409).json({success:false,message:"Only your draft campaigns can be deleted"});
+ db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"brand.campaign.deleted",JSON.stringify({campaignId:id}));
+ res.json({success:true,deleted:true});
+}catch(e){next(e);}});
+router.post("/brands/campaigns/:id/applications",(req,res,next)=>{try{
+ const id=campaignIdFrom(req,res);if(!id)return;
+ const proposal=typeof req.body?.proposal==="string"?req.body.proposal.trim():"";
+ if(proposal.length<10||proposal.length>3000)return res.status(422).json({success:false,message:"Proposal must be 10–3000 characters"});
+ const campaign=db.prepare("SELECT id,brand_user_id FROM brand_campaigns WHERE id=? AND status='open'").get(id);
+ if(!campaign)return res.status(404).json({success:false,message:"Open campaign not found"});
+ if(campaign.brand_user_id===req.user.id)return res.status(403).json({success:false,message:"You cannot apply to your own campaign"});
+ const r=db.prepare("INSERT INTO brand_applications(campaign_id,creator_id,proposal) VALUES(?,?,?)").run(id,req.user.id,proposal);
+ notify(campaign.brand_user_id,req.user.id,"brand_application","campaign",id,"A creator applied to your brand campaign.");
+ res.status(201).json({success:true,applicationId:Number(r.lastInsertRowid),status:"pending"});
+}catch(e){if(String(e.code||"").startsWith("SQLITE_CONSTRAINT"))return res.status(409).json({success:false,message:"You have already applied"});next(e);}});
+router.get("/brands/applications",(req,res,next)=>{try{
+ const p=pageArgs(req.query);if(!p)return res.status(422).json({success:false,message:"Invalid pagination"});
+ const status=typeof req.query.status==="string"?req.query.status:"";
+ if(status&&!["pending","accepted","rejected","withdrawn"].includes(status))return res.status(422).json({success:false,message:"Invalid application status filter"});
+ const where=["(a.creator_id=? OR c.brand_user_id=?)"],args=[req.user.id,req.user.id];
+ if(status){where.push("a.status=?");args.push(status);}
+ const clause=where.join(" AND ");
+ const total=db.prepare("SELECT COUNT(*) AS total FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id WHERE "+clause).get(...args).total;
+ const applications=db.prepare("SELECT a.id,a.campaign_id AS campaignId,a.creator_id AS creatorId,a.proposal,a.status,a.created_at AS createdAt,a.updated_at AS updatedAt,c.title,c.brand_user_id AS brandUserId,COALESCE(cp.display_name,u.name) AS creatorName,u.email AS creatorEmail FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id JOIN users u ON u.id=a.creator_id LEFT JOIN creator_profiles cp ON cp.user_id=u.id WHERE "+clause+" ORDER BY a.id DESC LIMIT ? OFFSET ?").all(...args,p.limit,p.offset);
+ res.json({success:true,applications,pagination:{page:p.page,limit:p.limit,total,pages:Math.ceil(total/p.limit)}});
+}catch(e){next(e);}});
+router.patch("/brands/applications/:id",(req,res,next)=>{try{
+ const id=Number(req.params.id);if(!Number.isSafeInteger(id)||id<1)return res.status(422).json({success:false,message:"Invalid application ID"});
+ const status=req.body?.status;if(!["accepted","rejected","withdrawn"].includes(status))return res.status(422).json({success:false,message:"Invalid application status"});
+ const own=db.prepare("SELECT a.id,a.creator_id,c.brand_user_id,a.status AS currentStatus,c.id AS campaignId,c.status AS campaignStatus FROM brand_applications a JOIN brand_campaigns c ON c.id=a.campaign_id WHERE a.id=?").get(id);
+ if(!own)return res.status(404).json({success:false,message:"Application not found"});
+ const isWithdrawal=status==="withdrawn";
+ if(isWithdrawal?own.creator_id!==req.user.id:own.brand_user_id!==req.user.id)return res.status(403).json({success:false,message:"Not permitted"});
+ if(own.currentStatus!=="pending")return res.status(409).json({success:false,message:"Only pending applications can be changed"});
+ if(!isWithdrawal&&own.campaignStatus==="closed")return res.status(409).json({success:false,message:"Closed campaign applications cannot be reviewed"});
+ const r=db.prepare("UPDATE brand_applications SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='pending'").run(status,id);
+ if(!r.changes)return res.status(409).json({success:false,message:"Application was already updated"});
+ if(!isWithdrawal)notify(own.creator_id,req.user.id,"brand_application","application",id,status==="accepted"?"Your brand campaign application was accepted.":"Your brand campaign application was rejected.");
+ db.prepare("INSERT INTO admin_audit_logs(admin_user_id,action,details) VALUES(?,?,?)").run(req.user.id,"brand.application."+status,JSON.stringify({applicationId:id,campaignId:own.campaignId,creatorId:own.creator_id}));
+ res.json({success:true,status});
+}catch(e){next(e);}});
 // STEP 16 — Transparent creator ledger and withdrawal workflow. No payment is marked paid here.
 router.get("/creator/earnings",(req,res,next)=>{try{const entries=db.prepare("SELECT id,source_type AS sourceType,source_id AS sourceId,amount_minor AS amountMinor,currency,status,created_at AS createdAt FROM earnings_ledger WHERE creator_id=? ORDER BY id DESC LIMIT 200").all(req.user.id);const totals=db.prepare("SELECT currency,MAX(0,SUM(CASE WHEN status='available' THEN amount_minor ELSE 0 END)-COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status IN ('pending','approved','paid')),0)) AS availableMinor,SUM(CASE WHEN status='pending' THEN amount_minor ELSE 0 END)+COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status IN ('pending','approved')),0) AS pendingMinor,SUM(CASE WHEN status='paid' THEN amount_minor ELSE 0 END)+COALESCE((SELECT SUM(w.amount_minor) FROM withdrawal_requests w WHERE w.creator_id=? AND w.currency=earnings_ledger.currency AND w.status='paid'),0) AS paidMinor FROM earnings_ledger WHERE creator_id=? GROUP BY currency").all(req.user.id,req.user.id,req.user.id,req.user.id);res.json({success:true,entries,totals});}catch(e){next(e);}});
 router.post("/creator/withdrawals",(req,res,next)=>{try{const amount=Number(req.body?.amountMinor),currency=typeof req.body?.currency==="string"&&/^[A-Z]{3}$/.test(req.body.currency)?req.body.currency:"INR";if(!Number.isSafeInteger(amount)||amount<100||amount>100000000)return res.status(422).json({success:false,message:"Withdrawal must be at least 100 minor units"});const pending=db.prepare("SELECT 1 FROM withdrawal_requests WHERE creator_id=? AND status IN ('pending','approved')").get(req.user.id);if(pending)return res.status(409).json({success:false,message:"A withdrawal is already pending"});const available=db.prepare("SELECT COALESCE((SELECT SUM(amount_minor) FROM earnings_ledger WHERE creator_id=? AND currency=? AND status='available'),0)-COALESCE((SELECT SUM(amount_minor) FROM withdrawal_requests WHERE creator_id=? AND currency=? AND status IN ('pending','approved','paid')),0) AS total").get(req.user.id,currency,req.user.id,currency).total;if(amount>available)return res.status(422).json({success:false,message:"Insufficient available earnings"});const r=db.prepare("INSERT INTO withdrawal_requests(creator_id,amount_minor,currency) VALUES(?,?,?)").run(req.user.id,amount,currency);res.status(201).json({success:true,withdrawalId:Number(r.lastInsertRowid),status:"pending"});}catch(e){next(e);}});
