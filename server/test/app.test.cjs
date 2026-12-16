@@ -58,7 +58,7 @@ test("GET /api/database/status reports every required application table", async 
   assert.equal(response.status, 200);
   assert.equal(body.success, true);
   assert.equal(body.database.status, "healthy");
-  assert.equal(body.database.requiredTablesCount, 20);
+  assert.equal(body.database.requiredTablesCount, 21);
   assert.deepEqual(body.database.missingTables, []);
 });
 
@@ -460,7 +460,7 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
   const notices = await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)});
   const unreadCount = await fetch(`${baseUrl}/api/notifications/unread-count`,{headers:headers(otherToken)});
   assert.ok((await unreadCount.json()).unreadCount>=2);
-  const preferenceUpdate = await fetch(`${baseUrl}/api/notifications/preferences`,{method:"PUT",headers:headers(otherToken),body:JSON.stringify({preferences:[{category:"follow",inAppEnabled:false}]})});
+  const preferenceUpdate = await fetch(`${baseUrl}/api/notifications/preferences`,{method:"PUT",headers:headers(accessToken),body:JSON.stringify({preferences:[{category:"follow",inAppEnabled:false}]})});
   assert.equal(preferenceUpdate.status,200);
   const followAgain = await fetch(`${baseUrl}/api/community/follow/${me.id}`,{method:"POST",headers:headers(otherToken)});
   assert.equal(followAgain.status,201);
