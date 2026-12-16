@@ -620,3 +620,28 @@ test("authentication rate limiter blocks requests beyond the configured threshol
   const key = "ci-rate-limit:" + crypto.createHash("sha256").update("127.0.0.77").digest("hex");
   db.prepare("DELETE FROM auth_rate_limits WHERE bucket_key=?").run(key);
 });
+
+
+test("logout revokes the current bearer token immediately and persists the revocation", async () => {
+  const login = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: testEmail, password: testPassword })
+  });
+  assert.equal(login.status, 200);
+  const { accessToken: token } = await login.json();
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const before = await fetch(`${baseUrl}/api/auth/me`, { headers });
+  assert.equal(before.status, 200);
+
+  const logout = await fetch(`${baseUrl}/api/auth/logout`, { method: "POST", headers });
+  assert.equal(logout.status, 200);
+  assert.equal((await logout.json()).success, true);
+
+  const after = await fetch(`${baseUrl}/api/auth/me`, { headers });
+  assert.equal(after.status, 401);
+  assert.match((await after.json()).message, /revoked/i);
+  const hash = crypto.createHash("sha256").update(token).digest("hex");
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM revoked_access_tokens WHERE token_hash=?").get(hash).count, 1);
+});
