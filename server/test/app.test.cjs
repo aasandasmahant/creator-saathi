@@ -555,3 +555,34 @@ test("Step 15 brand marketplace enforces discovery, ownership and application li
   const audit=db.prepare("SELECT COUNT(*) AS total FROM admin_audit_logs WHERE action LIKE 'brand.%'").get().total;
   assert.ok(audit>=4);
 });
+
+
+test("Step 15 security: private applicant contact data is never disclosed and campaign transitions are constrained", async () => {
+  const headers = token => ({Authorization:`Bearer ${token}`,"Content-Type":"application/json"});
+  const register = async name => {
+    const response=await fetch(`${baseUrl}/api/auth/register`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,email:`${name.toLowerCase().replace(/[^a-z0-9]/g,"")}-${crypto.randomUUID()}@example.test`,password:testPassword})});
+    assert.equal(response.status,201);return (await response.json()).accessToken;
+  };
+  const brandToken=await register("Privacy Brand");
+  const creatorToken=await register("Privacy Creator");
+  const outsiderToken=await register("Privacy Outsider");
+  const draft=await fetch(`${baseUrl}/api/brands/campaigns`,{method:"POST",headers:headers(brandToken),body:JSON.stringify({title:"Privacy test campaign",description:"A campaign used to verify applicant privacy and state transitions.",budgetMinor:10000,currency:"INR"})});
+  assert.equal(draft.status,201);const id=(await draft.json()).campaignId;
+  const invalidTransition=await fetch(`${baseUrl}/api/brands/campaigns/${id}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"paused"})});
+  assert.equal(invalidTransition.status,409);
+  const invalidRange=await fetch(`${baseUrl}/api/brands/campaigns?minBudget=20000&maxBudget=10000`,{headers:headers(brandToken)});
+  assert.equal(invalidRange.status,422);
+  const publish=await fetch(`${baseUrl}/api/brands/campaigns/${id}/status`,{method:"PATCH",headers:headers(brandToken),body:JSON.stringify({status:"open"})});
+  assert.equal(publish.status,200);
+  const apply=await fetch(`${baseUrl}/api/brands/campaigns/${id}/applications`,{method:"POST",headers:headers(creatorToken),body:JSON.stringify({proposal:"I will produce the deliverables and share the campaign performance report."})});
+  assert.equal(apply.status,201);
+  const ownerInbox=await fetch(`${baseUrl}/api/brands/applications`,{headers:headers(brandToken)});
+  const inboxBody=await ownerInbox.json();assert.equal(ownerInbox.status,200);
+  assert.ok(inboxBody.applications.length>0);
+  assert.equal("creatorEmail" in inboxBody.applications[0],false);
+  assert.equal("email" in inboxBody.applications[0],false);
+  const outsiderInbox=await fetch(`${baseUrl}/api/brands/applications`,{headers:headers(outsiderToken)});
+  assert.equal((await outsiderInbox.json()).applications.length,0);
+  const unauthenticated=await fetch(`${baseUrl}/api/brands/campaigns`);
+  assert.equal(unauthenticated.status,401);
+});
