@@ -464,8 +464,10 @@ test("Steps 12–16 community, messaging, notifications, brand deals and finance
   assert.equal(preferenceUpdate.status,200);
   const followAgain = await fetch(`${baseUrl}/api/community/follow/${me.id}`,{method:"POST",headers:headers(otherToken)});
   assert.equal(followAgain.status,201);
-  const prefRead = await fetch(`${baseUrl}/api/notifications/preferences`,{headers:headers(otherToken)});
+  const prefRead = await fetch(`${baseUrl}/api/notifications/preferences`,{headers:headers(accessToken)});
   assert.equal((await prefRead.json()).preferences.find(x=>x.category==="follow").inAppEnabled,0);
+  const noFollowNotice = await fetch(`${baseUrl}/api/notifications`,{headers:headers(accessToken)});
+  assert.equal((await noFollowNotice.json()).notifications.some(n=>n.type==="follow"),false);
   const bulkRead = await fetch(`${baseUrl}/api/notifications/bulk`,{method:"POST",headers:headers(otherToken),body:JSON.stringify({action:"read",ids:[...(await (await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)})).json()).notifications.map(n=>n.id)]})});
   assert.equal(bulkRead.status,200);
   const archivedTarget = (await (await fetch(`${baseUrl}/api/notifications`,{headers:headers(otherToken)})).json()).notifications[0];
